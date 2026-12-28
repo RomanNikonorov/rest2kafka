@@ -1,19 +1,18 @@
-# REST to Kafka Producer
+# rest2kafka
 
-This project provides a simple REST API that accepts messages and forwards them to a specified Kafka topic. It's designed to work as a bridge between HTTP-based applications and Kafka, enabling easy message queuing and processing without direct Kafka client integration.
+`rest2kafka` is a Go service for applications that need to publish JSON to Apache Kafka without a Kafka client. Send a batch to `/send`, specifying one topic for the whole request. Each item becomes a separate Kafka record: `key` is the record key and `message` is its raw JSON value. The optional `header` field is ignored.
 
-## Features
+## Run locally
 
-- **Simple REST API**: Send messages to Kafka topics through HTTP requests.
-- **SASL Authentication**: Supports SASL authentication for secure connections to Kafka.
-- **Configurable Encryption**: Offers the choice between SHA-256 and SHA-512 encryption for SASL.
+With Go 1.22.5 or newer and a reachable Kafka broker, run:
 
-## Prerequisites
+```sh
+go run . -brokers localhost:9092
+```
 
-Before you begin, ensure you have met the following requirements:
+The HTTP server listens on port 8080. `-brokers` accepts a comma-separated list and defaults to `localhost:9092`. For Kafka SASL/SCRAM authentication, supply both `-username` and `-passwd`. The flag `-encription` (spelled this way in the CLI) selects the SCRAM hash: `256` (default) or `512`. `-bodylimit` sets the maximum request body size in bytes (default 4 MiB).
 
-- Go 1.15 or higher
-- Access to a Kafka cluster with or without SASL authentication
+The Kafka producer is created once at startup and reused for every request. The server shuts down gracefully on SIGINT/SIGTERM.
 
 ## Installation
 
@@ -144,6 +143,7 @@ The application accepts the following command-line flags:
 - `-username`: SASL username (optional, required for SASL authentication)
 - `-passwd`: SASL password (optional, required for SASL authentication)
 - `-encription`: Encryption mode for SASL - either `256` (SHA-256) or `512` (SHA-512) (default: `256`)
+- `-bodylimit`: Maximum request body size in bytes (default: 4 MiB)
 
 ## Usage
 
@@ -181,3 +181,18 @@ curl -X POST http://localhost:8080/send \
     ]
   }'
 ```
+
+## Publish a batch
+
+```sh
+curl http://localhost:8080/send \
+  -H 'Content-Type: application/json' \
+  -d '{"topic":"orders","messages":[{"key":"order-42","message":{"status":"paid"}}]}'
+```
+
+Responses are JSON: `{"sent": N, "failed": M, "errors": [...], "success": bool}`.
+
+- `200` — the batch was processed; check `success`/`sent`/`failed` in the body for partial failures.
+- `400` — malformed JSON or an invalid topic.
+- `413` — request body larger than `-bodylimit`.
+- `404` — any other path.
