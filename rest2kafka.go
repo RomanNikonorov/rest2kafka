@@ -1,90 +1,174 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/IBM/sarama"
 )
+
+const defaultBodyLimit = 4 * 1024 * 1024 // 4 MiB
 
 var (
 	userName   = flag.String("username", "", "The SASL username")
 	passwd     = flag.String("passwd", "", "The SASL password")
 	brokers    = flag.String("brokers", "localhost:9092", "The Kafka brokers to connect to, as a comma separated list")
 	encription = flag.String("encription", "256", "Encription mode 256 or 512")
+	bodyLimit  = flag.Int("bodylimit", defaultBodyLimit, "Max request body size in bytes")
 )
 
-func processMessages(messages *[]MessageStructure, responseWriter *http.ResponseWriter, topic string) string {
-	//jsonEncoder := json.NewEncoder(*responseWriter)
+// newProducerConfig builds the shared sarama configuration for the producer.
+func newProducerConfig() *sarama.Config {
 	conf := sarama.NewConfig()
-	conf.Producer.Retry.Max = 1
+	conf.Producer.Retry.Max = 3
 	conf.Producer.RequiredAcks = sarama.WaitForAll
 	conf.Producer.Return.Successes = true
-	conf.Metadata.Full = true
-	conf.Version = sarama.V3_6_0_0
+	conf.Producer.Partitioner = sarama.NewHashPartitioner
+	conf.Producer.MaxMessageBytes = 1 * 1024 * 1024
+	conf.Producer.Flush.MaxMessages = 512
+	conf.Producer.Flush.Bytes = 1024 * 1024
+	conf.Producer.Flush.Frequency = 15 * time.Second
+	conf.ClientID = "rest2kafka"
 
+	switch *encription {
+	case "256":
+		conf.Net.SASL.Mechanism = sarama.SASLTypeSCRAMSHA256
+		conf.Net.SASL.SCRAMClientGeneratorFunc = func() sarama.SCRAMClient {
+			return &XDGSCRAMClient{HashGeneratorFcn: SHA256}
+		}
+	case "512":
+		conf.Net.SASL.Mechanism = sarama.SASLTypeSCRAMSHA512
+		conf.Net.SASL.SCRAMClientGeneratorFunc = func() sarama.SCRAMClient {
+			return &XDGSCRAMClient{HashGeneratorFcn: SHA512}
+		}
+	}
+	return conf
+}
+
+// newSyncProducer builds and connects a shared, long-lived producer.
+func newSyncProducer() (sarama.SyncProducer, error) {
+	conf := newProducerConfig()
 	if *userName != "" && *passwd != "" {
 		conf.Net.SASL.Enable = true
+		conf.Net.SASL.Handshake = true
 		conf.Net.SASL.User = *userName
 		conf.Net.SASL.Password = *passwd
-		conf.Net.SASL.Handshake = true
 	}
+	return sarama.NewSyncProducer(strings.Split(*brokers, ","), conf)
+}
 
-	if *encription == "256" {
-		conf.Net.SASL.SCRAMClientGeneratorFunc = func() sarama.SCRAMClient { return &XDGSCRAMClient{HashGeneratorFcn: SHA256} }
-		conf.Net.SASL.Mechanism = sarama.SASLTypeSCRAMSHA256
-	} else if *encription == "512" {
-		conf.Net.SASL.SCRAMClientGeneratorFunc = func() sarama.SCRAMClient { return &XDGSCRAMClient{HashGeneratorFcn: SHA512} }
-		conf.Net.SASL.Mechanism = sarama.SASLTypeSCRAMSHA512
-	}
-	conf.ClientID = "rest2kafka"
-	splitBrokers := strings.Split(*brokers, ",")
-	producer, err := sarama.NewSyncProducer(splitBrokers, conf)
-	if err != nil {
-		log.Fatalln(err)
-	}
-	defer func() {
-		if err := producer.Close(); err != nil {
-			log.Fatalln(err)
-		}
-	}()
+// requestHandler serves POST /send against an injected sarama.SyncProducer.
+func requestHandler(producer sarama.SyncProducer) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		req.Body = http.MaxBytesReader(w, req.Body, int64(*bodyLimit))
 
-	messagesToSend := prepareMessages(messages, topic)
-	sendingError := producer.SendMessages(messagesToSend)
-	if sendingError != nil {
-		var responseErr string
-		for _, e := range sendingError.(sarama.ProducerErrors) {
-			log.Printf("FAILED to send message: %s\n", e)
-			responseErr = responseErr + e.Err.Error() + "\n"
+		var decodedMessage RequestStructure
+		if err := json.NewDecoder(req.Body).Decode(&decodedMessage); err != nil {
+			code := http.StatusBadRequest
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				code = http.StatusRequestEntityTooLarge
+			}
+			writeError(w, code, err)
+			return
 		}
-		return responseErr
-	} else {
-		log.Printf("Messages sent")
-		return "Sent"
+		if err := validateTopic(decodedMessage.Topic); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+
+		msgs := prepareMessages(&decodedMessage.Messages, decodedMessage.Topic)
+		if err := producer.SendMessages(msgs); err != nil {
+			res := newResult()
+			appendSendResult(res, msgs, err)
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		writeJSON(w, http.StatusOK, batchResult{
+			Sent:    len(msgs),
+			Failed:  0,
+			Success: true,
+		})
 	}
 }
 
-var requestHandler = func(w http.ResponseWriter, req *http.Request) {
-	jsonDecoder := json.NewDecoder(req.Body)
-	var decodedMessage RequestStructure
-	decodeErr := jsonDecoder.Decode(&decodedMessage)
-	if decodeErr != nil {
-		panic(decodeErr)
+func writeError(w http.ResponseWriter, code int, err error) {
+	writeJSON(w, code, batchResult{
+		Success: false,
+		Errors:  []string{err.Error()},
+	})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	if code != 0 {
+		w.WriteHeader(code)
 	}
-	resp := processMessages(&decodedMessage.Messages, &w, decodedMessage.Topic)
-	_, err := w.Write([]byte(resp))
-	if err != nil {
+	if v == nil {
 		return
 	}
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Printf("failed to encode response: %v", err)
+	}
+}
+
+// serveIndex is a minimal root endpoint.
+func serveIndex(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		writeError(w, http.StatusNotFound, fmt.Errorf("path %q not found", r.URL.Path))
+		return
+	}
+	writeJSON(w, http.StatusOK, batchResult{Sent: 0, Failed: 0, Success: true})
 }
 
 func main() {
 	flag.Parse()
+	if *encription != "256" && *encription != "512" {
+		log.Fatalf("invalid encription %q, want 256 or 512", *encription)
+	}
 	fmt.Printf("Working with brokers %s\n", *brokers)
-	http.HandleFunc("/send", requestHandler)
-	log.Fatal(http.ListenAndServe(":8080", nil))
+
+	producer, err := newSyncProducer()
+	if err != nil {
+		log.Fatalf("failed to create kafka producer: %v", err)
+	}
+	defer producer.Close()
+
+	router := http.NewServeMux()
+	router.HandleFunc("/send", requestHandler(producer))
+	router.HandleFunc("/", serveIndex)
+
+	server := &http.Server{
+		Addr:              ":8080",
+		Handler:           router,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Printf("HTTP server error: %v", err)
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	<-stop
+	log.Println("received shutdown signal")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := server.Shutdown(ctx); err != nil {
+		log.Printf("HTTP shutdown error: %v", err)
+	}
+	log.Println("kafka producer closed, done")
 }
