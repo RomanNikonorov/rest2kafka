@@ -40,9 +40,12 @@ func newProducerConfig() *sarama.Config {
 	conf.Producer.Return.Successes = true
 	conf.Producer.Partitioner = sarama.NewHashPartitioner
 	conf.Producer.MaxMessageBytes = 1 * 1024 * 1024
-	conf.Producer.Flush.MaxMessages = 512
-	conf.Producer.Flush.Bytes = 1024 * 1024
-	conf.Producer.Flush.Frequency = 15 * time.Second
+	// SyncProducer must flush each batch immediately. If any of the three
+	// Flush settings is non-zero, sarama batches until the limit or the
+	// Frequency timer is hit and SendMessages blocks for the whole period.
+	conf.Producer.Flush.Frequency = 0
+	conf.Producer.Flush.Bytes = 0
+	conf.Producer.Flush.MaxMessages = 0
 	conf.ClientID = "rest2kafka"
 
 	switch *encription {

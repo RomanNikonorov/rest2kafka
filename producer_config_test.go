@@ -33,3 +33,18 @@ func TestNewProducerConfigSASL512(t *testing.T) {
 		t.Fatal("expected SCRAMClientGeneratorFunc to be set for 512")
 	}
 }
+
+// SyncProducer has no fast flush path: with any non-zero Flush setting a
+// small batch waits for the timer, so all three must stay zero.
+func TestProducerConfigFlushesImmediately(t *testing.T) {
+	conf := newProducerConfig()
+	if conf.Producer.Flush.Frequency != 0 {
+		t.Fatalf("Flush.Frequency must be 0, got %v", conf.Producer.Flush.Frequency)
+	}
+	if conf.Producer.Flush.Bytes != 0 {
+		t.Fatalf("Flush.Bytes must be 0, got %d", conf.Producer.Flush.Bytes)
+	}
+	if conf.Producer.Flush.MaxMessages != 0 {
+		t.Fatalf("Flush.MaxMessages must be 0, got %d", conf.Producer.Flush.MaxMessages)
+	}
+}
