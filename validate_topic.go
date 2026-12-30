@@ -7,9 +7,11 @@ import (
 )
 
 // validateTopic validates that a topic name is safe to use as a Kafka topic.
-// It follows Apache Kafka's rules (org.apache.kafka.common.Topic):
-// only LEGAL_CHARS [a-zA-Z0-9._-], length at most MAX_NAME_LENGTH = 249,
-// and rejects "." / ".." and the "__" prefix of internal topics.
+// Character set, length limit (MAX_NAME_LENGTH = 249) and "." / ".." follow
+// Apache Kafka (org.apache.kafka.common.Topic). The "__" prefix is stricter
+// than Kafka, which reserves only "__consumer_offsets" and
+// "__transaction_state" as internal: as a REST gateway this service rejects
+// every "__"-prefixed name, not just the two Kafka reserves.
 var topicPattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,249}$`)
 
 func validateTopic(topic string) error {
