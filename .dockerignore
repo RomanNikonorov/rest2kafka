@@ -1,0 +1,7 @@
+.git
+.idea
+.dockerignore
+Dockerfile
+*.md
+security-plans
+rest2kafka
