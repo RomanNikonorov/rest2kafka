@@ -233,7 +233,7 @@ The application accepts the following command-line flags:
 - `-allow-unauthenticated`: serve `/send` without a token; only for an isolated network. Without a token and without this flag the service refuses to start
 - `-send-timeout`: max time to wait for Kafka acks before responding `504` (default: 30s); must be positive
 - `-max-inflight`: max concurrent `/send` requests; excess requests get `503` with `Retry-After: 1` (default: 64); must be positive
-- `-bodylimit`: Maximum request body size in bytes; must be greater than 0 (default: 4 MiB)
+- `-bodylimit`: Maximum request body size in bytes; must be greater than 0 (default: 4 MiB). Note: the request body is read under a fixed 30s server read deadline, so very large bodies on slow links can be cut off mid-upload
 - `-version`: Print the version and exit
 
 ## Usage

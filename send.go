@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/IBM/sarama"
@@ -15,11 +16,23 @@ var errSendTimeout = errors.New("send timeout: delivery status unknown")
 // (at-least-once semantics) — sent/failed must stay 0 in that case.
 func sendWithDeadline(producer sarama.SyncProducer, msgs []*sarama.ProducerMessage, timeout time.Duration) error {
 	done := make(chan error, 1)
-	go func() { done <- producer.SendMessages(msgs) }()
+	go func() {
+		// net/http recovers handler panics per connection, but this
+		// goroutine runs outside that protection: a panic inside sarama
+		// must be turned into an error, not into a process crash.
+		defer func() {
+			if r := recover(); r != nil {
+				done <- fmt.Errorf("send panic: %v", r)
+			}
+		}()
+		done <- producer.SendMessages(msgs)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(timeout):
+	case <-timer.C:
 		return errSendTimeout
 	}
 }

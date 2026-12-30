@@ -50,8 +50,17 @@ func TestValidateLimits(t *testing.T) {
 }
 
 func TestNewHTTPServerTimeouts(t *testing.T) {
-	srv := newHTTPServer(":0", http.NewServeMux())
+	srv := newHTTPServer(":0", http.NewServeMux(), 30*time.Second)
 	if srv.ReadHeaderTimeout == 0 || srv.ReadTimeout == 0 || srv.WriteTimeout == 0 || srv.IdleTimeout == 0 {
 		t.Fatal("all four server timeouts must be non-zero")
+	}
+	// WriteTimeout is measured from the end of the request header: it must
+	// outlive a full body read plus the whole send deadline, otherwise a
+	// 504 response never reaches the socket.
+	for _, sendTimeout := range []time.Duration{1 * time.Second, 30 * time.Second, 120 * time.Second} {
+		srv := newHTTPServer(":0", http.NewServeMux(), sendTimeout)
+		if srv.WriteTimeout < srv.ReadTimeout+sendTimeout {
+			t.Fatalf("send-timeout=%v: WriteTimeout %v < ReadTimeout+send-timeout", sendTimeout, srv.WriteTimeout)
+		}
 	}
 }

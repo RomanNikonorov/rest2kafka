@@ -34,6 +34,9 @@ func TestLimitInflight(t *testing.T) {
 	if got := rec2.Header().Get("Retry-After"); got != "1" {
 		t.Fatalf("expected Retry-After: 1, got %q", got)
 	}
+	if ct := rec2.Header().Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("expected application/json, got %q", ct)
+	}
 
 	close(release)
 	<-done

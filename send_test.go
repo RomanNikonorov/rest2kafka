@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,5 +48,23 @@ func TestSendWithDeadlineFailurePassesThrough(t *testing.T) {
 	err := sendWithDeadline(producer, []*sarama.ProducerMessage{{Topic: "t"}}, time.Second)
 	if err == nil {
 		t.Fatal("expected the producer error to pass through")
+	}
+}
+
+// panicingProducer mimics a panic inside sarama (e.g. a corrupt frame).
+type panicingProducer struct {
+	sarama.SyncProducer
+}
+
+func (panicingProducer) SendMessages(msgs []*sarama.ProducerMessage) error {
+	panic("corrupt frame")
+}
+
+// A panic must become an error, not a process crash: the goroutine runs
+// outside net/http's per-connection recover.
+func TestSendWithDeadlinePanic(t *testing.T) {
+	err := sendWithDeadline(panicingProducer{}, nil, time.Second)
+	if err == nil || !strings.Contains(err.Error(), "send panic") {
+		t.Fatalf("expected 'send panic' error, got %v", err)
 	}
 }

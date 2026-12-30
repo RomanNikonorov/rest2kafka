@@ -101,3 +101,25 @@ func TestProducerConfigNetworkTimeouts(t *testing.T) {
 		t.Fatalf("Validate: %v", err)
 	}
 }
+
+// Full SASL happy path: SCRAM mechanism + generator + complete credentials
+// must pass sarama's own validation (previously never checked together).
+func TestProducerConfigSASLHappyPathValid(t *testing.T) {
+	prev := scramHash
+	scramHash = "256"
+	defer func() { scramHash = prev }()
+
+	conf, err := newProducerConfig()
+	if err != nil {
+		t.Fatalf("newProducerConfig: %v", err)
+	}
+	if err := configureSASL(conf, "user", "pass"); err != nil {
+		t.Fatalf("configureSASL: %v", err)
+	}
+	if !conf.Net.SASL.Enable {
+		t.Fatal("expected SASL enabled")
+	}
+	if err := conf.Validate(); err != nil {
+		t.Fatalf("Validate with SCRAM credentials: %v", err)
+	}
+}

@@ -43,14 +43,18 @@ func validateLimits(sendTimeout time.Duration, maxInflight int) error {
 
 // newHTTPServer builds the listener with explicit timeouts: a client
 // dribbling a body or idling on a connection must not hold a goroutine
-// forever (CWE-400).
-func newHTTPServer(addr string, handler http.Handler) *http.Server {
+// forever (CWE-400). WriteTimeout is measured from the end of the request
+// header, so it must cover the whole body read (ReadTimeout) plus the
+// handler's send deadline plus room to write the response — otherwise a
+// 504 would never reach the socket.
+func newHTTPServer(addr string, handler http.Handler, sendTimeout time.Duration) *http.Server {
+	const readTimeout = 30 * time.Second // bounded by bodylimit; slow bodies are cut off
 	return &http.Server{
 		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second, // bounded by bodylimit; slow bodies are cut off
-		WriteTimeout:      60 * time.Second, // >= send-timeout, with room to write the response
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      readTimeout + sendTimeout + 30*time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
 }
@@ -161,7 +165,6 @@ func newSyncProducer() (sarama.SyncProducer, error) {
 // requestHandler serves POST /send against an injected sarama.SyncProducer.
 func requestHandler(producer sarama.SyncProducer) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
 		req.Body = http.MaxBytesReader(w, req.Body, int64(*bodyLimit))
 
 		var decodedMessage RequestStructure
@@ -212,6 +215,9 @@ func writeError(w http.ResponseWriter, code int, err error) {
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
+	// Every response is JSON, including errors written before the handler
+	// runs (401, 503, 404); without this Go sniffs the body as text/plain.
+	w.Header().Set("Content-Type", "application/json")
 	if code != 0 {
 		w.WriteHeader(code)
 	}
@@ -295,7 +301,7 @@ func main() {
 	router.Handle("/send", limitInflight(send, make(chan struct{}, *maxInflight)))
 	router.HandleFunc("/", serveIndex)
 
-	server := newHTTPServer(*listen, router)
+	server := newHTTPServer(*listen, router, *sendTimeout)
 	if *tlsCert != "" {
 		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}

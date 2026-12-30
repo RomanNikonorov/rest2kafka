@@ -17,9 +17,11 @@ const (
 
 // loadAPIToken resolves the API token: environment variable, optional file
 // (the two must agree when both are set), or nothing when unauthenticated
-// mode is requested explicitly.
+// mode is requested explicitly. Surrounding whitespace is trimmed from
+// every source so an accidental trailing newline/space cannot make a valid
+// token unusable.
 func loadAPIToken() (string, error) {
-	token := os.Getenv(apiTokenEnv)
+	token := strings.TrimSpace(os.Getenv(apiTokenEnv))
 	if *apiTokenFile != "" {
 		fileToken, err := readAPITokenFile(*apiTokenFile)
 		if err != nil {
