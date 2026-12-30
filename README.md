@@ -10,7 +10,7 @@ With Go 1.27 or newer and a reachable Kafka broker, run:
 go run . -brokers localhost:9092
 ```
 
-The HTTP server listens on port 8080. `-brokers` accepts a comma-separated list and defaults to `localhost:9092`. For Kafka SASL/SCRAM authentication, supply both `-username` and `-passwd`. The flag `-encription` (spelled this way in the CLI) selects the SCRAM hash: `256` (default) or `512`. `-bodylimit` sets the maximum request body size in bytes (default 4 MiB).
+The HTTP server listens on port 8080. `-brokers` accepts a comma-separated list and defaults to `localhost:9092`. For Kafka SASL/SCRAM authentication, supply both a username and a password: the username via `-username` (or `REST2KAFKA_SASL_USERNAME`), the password via `REST2KAFKA_SASL_PASSWORD` or `-passwd-file` (the `-passwd` flag still works but is deprecated — it is visible in the process list). The flag `-encription` (spelled this way in the CLI) selects the SCRAM hash: `256` (default) or `512`. `-bodylimit` sets the maximum request body size in bytes (default 4 MiB).
 
 The Kafka producer is created once at startup and reused for every request. The server shuts down gracefully on SIGINT/SIGTERM.
 
@@ -32,8 +32,11 @@ Run the application:
 # Basic usage (without SASL authentication)
 ./rest2kafka -brokers=localhost:9092
 
-# With SASL authentication
-./rest2kafka -brokers=localhost:9092 -username=your_username -passwd=your_password -encription=256
+# With SASL authentication (password from the environment)
+REST2KAFKA_SASL_PASSWORD=your_password ./rest2kafka -brokers=localhost:9092 -username=your_username -encription=256
+
+# With SASL authentication (password from a file, e.g. a Docker/K8s secret)
+./rest2kafka -brokers=localhost:9092 -username=your_username -passwd-file=/run/secrets/sasl_password -encription=256
 ```
 
 ### Option 2: Using Docker
@@ -50,19 +53,15 @@ Run the container:
 # Basic usage (without SASL authentication)
 docker run -d -p 8080:8080 rest2kafka -brokers=kafka-broker:9092
 
-# With SASL authentication (SHA-256)
-docker run -d -p 8080:8080 rest2kafka \
-  -brokers=kafka-broker:9092 \
-  -username=your_username \
-  -passwd=your_password \
-  -encription=256
+# With SASL authentication (SHA-256); password via environment variable
+docker run -d -p 8080:8080 \
+  -e REST2KAFKA_SASL_PASSWORD=your_password \
+  rest2kafka -brokers=kafka-broker:9092 -username=your_username -encription=256
 
 # With SASL authentication (SHA-512)
-docker run -d -p 8080:8080 rest2kafka \
-  -brokers=kafka-broker:9092 \
-  -username=your_username \
-  -passwd=your_password \
-  -encription=512
+docker run -d -p 8080:8080 \
+  -e REST2KAFKA_SASL_PASSWORD=your_password \
+  rest2kafka -brokers=kafka-broker:9092 -username=your_username -encription=512
 ```
 
 ### Option 3: Using Docker Compose
@@ -116,7 +115,7 @@ Run with Docker Compose:
 docker-compose up -d
 ```
 
-For SASL authentication with Docker Compose, modify the `rest2kafka` service command:
+For SASL authentication with Docker Compose, pass the username in the command and the password via the environment:
 
 ```yaml
 services:
@@ -124,11 +123,12 @@ services:
     build: .
     ports:
       - "8080:8080"
-    command: 
+    command:
       - "-brokers=kafka:9092"
       - "-username=your_username"
-      - "-passwd=your_password"
       - "-encription=256"
+    environment:
+      REST2KAFKA_SASL_PASSWORD: your_password
     depends_on:
       - kafka
     networks:
@@ -166,10 +166,13 @@ docker run --rm docker.io/romannikonorov/rest2kafka:1.0.4 -version
 The application accepts the following command-line flags:
 
 - `-brokers`: Comma-separated list of Kafka broker addresses (default: `localhost:9092`)
-- `-username`: SASL username (optional, required for SASL authentication)
-- `-passwd`: SASL password (optional, required for SASL authentication)
+- `-username`: SASL username (optional, required for SASL authentication); can also be set via `REST2KAFKA_SASL_USERNAME`
+- `-passwd`: SASL password (optional, required for SASL authentication). **Deprecated** — the value is visible in the process list (`ps aux`, `docker inspect`); use `REST2KAFKA_SASL_PASSWORD` or `-passwd-file` instead. If the flag is used, a warning is logged at startup.
+- `-passwd-file`: path to a file containing the SASL password (alternative to `REST2KAFKA_SASL_PASSWORD`, e.g. a Docker/Kubernetes secret mount)
 
-  Both `-username` and `-passwd` must be supplied together: exactly one of them makes the service refuse to start (`SASL credentials incomplete`) instead of silently connecting without authentication.
+  Password sources are checked in order: `-passwd-file`, then `REST2KAFKA_SASL_PASSWORD`, then the deprecated `-passwd` flag. A configured but unreadable or empty file is a startup error — the service never silently falls back to another source.
+
+  Both username and password must be supplied together: exactly one of them makes the service refuse to start (`SASL credentials incomplete`) instead of silently connecting without authentication.
 - `-encription`: Encryption mode for SASL - either `256` (SHA-256) or `512` (SHA-512) (default: `256`)
 - `-bodylimit`: Maximum request body size in bytes (default: 4 MiB)
 - `-version`: Print the version and exit

@@ -23,9 +23,14 @@ const defaultBodyLimit = 4 * 1024 * 1024 // 4 MiB
 // (Dockerfile ARG VERSION, default "dev" for local builds).
 var version = "dev"
 
+// saslUsername and saslPassword hold the resolved SASL credentials (flag,
+// environment variable or file); main fills them in right after flag parsing.
+var saslUsername, saslPassword string
+
 var (
 	userName    = flag.String("username", "", "The SASL username")
-	passwd      = flag.String("passwd", "", "The SASL password")
+	passwd      = flag.String("passwd", "", "Deprecated: visible in the process list; use REST2KAFKA_SASL_PASSWORD or -passwd-file")
+	passwdFile  = flag.String("passwd-file", "", "Path to a file with the SASL password (alternative to REST2KAFKA_SASL_PASSWORD)")
 	brokers     = flag.String("brokers", "localhost:9092", "The Kafka brokers to connect to, as a comma separated list")
 	encription  = flag.String("encription", "256", "Encription mode 256 or 512")
 	bodyLimit   = flag.Int("bodylimit", defaultBodyLimit, "Max request body size in bytes")
@@ -82,7 +87,7 @@ func configureSASL(conf *sarama.Config, user, pass string) error {
 // newSyncProducer builds and connects a shared, long-lived producer.
 func newSyncProducer() (sarama.SyncProducer, error) {
 	conf := newProducerConfig()
-	if err := configureSASL(conf, *userName, *passwd); err != nil {
+	if err := configureSASL(conf, saslUsername, saslPassword); err != nil {
 		return nil, fmt.Errorf("sasl: %w", err)
 	}
 	return sarama.NewSyncProducer(strings.Split(*brokers, ","), conf)
@@ -157,6 +162,15 @@ func main() {
 	if *showVersion {
 		fmt.Println("rest2kafka", version)
 		os.Exit(0)
+	}
+	if *passwd != "" {
+		log.Printf("WARNING: -passwd is visible in the process list; use %s or -passwd-file", saslPasswordEnv)
+	}
+	saslUsername = firstNonEmpty(os.Getenv(saslUsernameEnv), *userName)
+	var err error
+	saslPassword, err = resolveSecret(*passwd, saslPasswordEnv, *passwdFile)
+	if err != nil {
+		log.Fatalf("invalid SASL password: %v", err)
 	}
 	if *encription != "256" && *encription != "512" {
 		log.Fatalf("invalid encription %q, want 256 or 512", *encription)

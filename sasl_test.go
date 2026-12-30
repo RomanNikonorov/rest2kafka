@@ -49,9 +49,9 @@ func TestConfigureSASL(t *testing.T) {
 
 // An incomplete pair must abort at startup without dialing any broker.
 func TestNewSyncProducerIncompleteSASLFails(t *testing.T) {
-	prevUser, prevPass := *userName, *passwd
-	*userName, *passwd = "user", ""
-	defer func() { *userName, *passwd = prevUser, prevPass }()
+	prevUser, prevPass := saslUsername, saslPassword
+	saslUsername, saslPassword = "user", ""
+	defer func() { saslUsername, saslPassword = prevUser, prevPass }()
 
 	_, err := newSyncProducer()
 	if err == nil || !strings.Contains(err.Error(), "SASL credentials incomplete") {
