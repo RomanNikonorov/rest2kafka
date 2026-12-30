@@ -19,9 +19,10 @@ jobs:
 
       # Same builder image as the Dockerfile. govulncheck reports only
       # vulnerabilities reachable from the code; module-level findings
-      # without a call path are not failures. The toolchain is left on the
-      # default GOTOOLCHAIN=auto so govulncheck can upgrade itself if a
-      # future release needs a newer Go than the image.
+      # without a call path are not failures. The image pins
+      # GOTOOLCHAIN=local, so the scan runs on a known toolchain and never
+      # downloads an unpinned one; if govulncheck@latest ever requires a
+      # newer Go than this image, bump the image digest instead.
       - name: govulncheck
         run: |
           docker run --rm --entrypoint sh -v "$PWD:/repo" -w /repo \

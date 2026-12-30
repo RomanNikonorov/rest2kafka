@@ -23,6 +23,7 @@ func TestLoadAPIToken(t *testing.T) {
 		{name: "nothing set", env: "", want: "", wantErr: false},
 		{name: "env only", env: "0123456789abcdef", want: "0123456789abcdef", wantErr: false},
 		{name: "env trimmed", env: "  0123456789abcdef\n", want: "0123456789abcdef", wantErr: false},
+		{name: "env whitespace only", env: "                ", wantErr: true},
 		{name: "env too short", env: "short", wantErr: true},
 		{name: "file with trailing newline", file: "file", want: "filetok-0123456789abcdef", wantErr: false},
 		{name: "env and file agree", env: "agree-0123456789abcdef", file: "agree", want: "agree-0123456789abcdef", wantErr: false},

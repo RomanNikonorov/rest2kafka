@@ -21,7 +21,13 @@ const (
 // every source so an accidental trailing newline/space cannot make a valid
 // token unusable.
 func loadAPIToken() (string, error) {
-	token := strings.TrimSpace(os.Getenv(apiTokenEnv))
+	envRaw := os.Getenv(apiTokenEnv)
+	token := strings.TrimSpace(envRaw)
+	if token == "" && envRaw != "" {
+		// A set-but-blank env var is a misconfiguration, not "unset":
+		// mirror the empty-file rule instead of silently opening /send.
+		return "", fmt.Errorf("%s is set but contains only whitespace", apiTokenEnv)
+	}
 	if *apiTokenFile != "" {
 		fileToken, err := readAPITokenFile(*apiTokenFile)
 		if err != nil {
