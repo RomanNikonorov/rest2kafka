@@ -4,7 +4,7 @@
 
 ## Run locally
 
-With Go 1.22.5 or newer and a reachable Kafka broker, run:
+With Go 1.27 or newer and a reachable Kafka broker, run:
 
 ```sh
 go run . -brokers localhost:9092
