@@ -3,5 +3,5 @@
 .dockerignore
 Dockerfile
 *.md
-security-plans
+plans
 rest2kafka
