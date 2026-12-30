@@ -20,6 +20,15 @@ import (
 
 const defaultBodyLimit = 4 * 1024 * 1024 // 4 MiB
 
+// validateBodyLimit rejects non-positive limits at startup: http.MaxBytesReader
+// treats n <= 0 as a zero limit, so every request with a body would get 413.
+func validateBodyLimit(n int) error {
+	if n <= 0 {
+		return fmt.Errorf("bodylimit must be positive, got %d", n)
+	}
+	return nil
+}
+
 // version is set at build time via -ldflags "-X main.version=<version>"
 // (Dockerfile ARG VERSION, default "dev" for local builds).
 var version = "dev"
@@ -201,6 +210,9 @@ func main() {
 	})
 	if err := validateTLSSettings(*tlsCert, *tlsKey, *kafkaCAFile, *kafkaTLS, *scramSha, *encription, scramExplicit); err != nil {
 		log.Fatalf("invalid TLS/SCRAM settings: %v", err)
+	}
+	if err := validateBodyLimit(*bodyLimit); err != nil {
+		log.Fatalf("invalid flags: %v", err)
 	}
 	if *encription != "" {
 		log.Printf("WARNING: -encription is deprecated, use -scram-sha")

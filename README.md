@@ -199,7 +199,7 @@ The application accepts the following command-line flags:
 - `-kafka-ca-file`: PEM file with CA certificate(s) for Kafka TLS; system roots are used when empty. Requires `-kafka-tls`
 - `-tls-cert`: TLS certificate for the HTTP listener; enables HTTPS, must be set together with `-tls-key`
 - `-tls-key`: TLS key for the HTTP listener
-- `-bodylimit`: Maximum request body size in bytes (default: 4 MiB)
+- `-bodylimit`: Maximum request body size in bytes; must be greater than 0 (default: 4 MiB)
 - `-version`: Print the version and exit
 
 ## Usage
