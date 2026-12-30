@@ -12,7 +12,7 @@ go run . -brokers localhost:9092
 
 The HTTP server listens on port 8080. `-brokers` accepts a comma-separated list and defaults to `localhost:9092`. For Kafka SASL/SCRAM authentication, supply both a username and a password: the username via `-username` (or `REST2KAFKA_SASL_USERNAME`), the password via `REST2KAFKA_SASL_PASSWORD` or `-passwd-file` (the `-passwd` flag still works but is deprecated — it is visible in the process list). The flag `-scram-sha` selects the SCRAM hash: `256` (default) or `512`. `-bodylimit` sets the maximum request body size in bytes (default 4 MiB). See [TLS](#tls) for encrypting the HTTP and Kafka channels.
 
-The Kafka producer is created once at startup and reused for every request. The server shuts down gracefully on SIGINT/SIGTERM.
+The Kafka producer is created once at startup and reused for every request. It is an idempotent producer: retries never duplicate a record, which requires Kafka 0.11 or newer. The server shuts down gracefully on SIGINT/SIGTERM.
 
 ## TLS
 

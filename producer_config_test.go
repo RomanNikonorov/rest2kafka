@@ -59,7 +59,7 @@ func TestProducerConfigFlushesImmediately(t *testing.T) {
 }
 
 // sarama itself validates the whole configuration; this guards the
-// preconditions the hardening relies on (flush, acks, idempotence later).
+// preconditions the hardening relies on (flush, acks, idempotence).
 func TestProducerConfigValid(t *testing.T) {
 	conf, err := newProducerConfig()
 	if err != nil {
@@ -67,5 +67,18 @@ func TestProducerConfigValid(t *testing.T) {
 	}
 	if err := conf.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
+	}
+}
+
+func TestProducerConfigIdempotent(t *testing.T) {
+	conf, err := newProducerConfig()
+	if err != nil {
+		t.Fatalf("newProducerConfig: %v", err)
+	}
+	if !conf.Producer.Idempotent {
+		t.Fatal("expected Producer.Idempotent to be true")
+	}
+	if conf.Net.MaxOpenRequests != 1 {
+		t.Fatalf("Net.MaxOpenRequests = %d, want 1", conf.Net.MaxOpenRequests)
 	}
 }

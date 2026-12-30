@@ -55,6 +55,11 @@ func newProducerConfig() (*sarama.Config, error) {
 	conf.Producer.Return.Successes = true
 	conf.Producer.Partitioner = sarama.NewHashPartitioner
 	conf.Producer.MaxMessageBytes = 1 * 1024 * 1024
+	// Idempotent producer: retries never duplicate a record. Sarama requires
+	// Kafka >= 0.11, Retry.Max >= 1, RequiredAcks = WaitForAll and
+	// Net.MaxOpenRequests == 1 (default is 5).
+	conf.Producer.Idempotent = true
+	conf.Net.MaxOpenRequests = 1
 	// SyncProducer must flush each batch immediately. If any of the three
 	// Flush settings is non-zero, sarama batches until the limit or the
 	// Frequency timer is hit and SendMessages blocks for the whole period.
