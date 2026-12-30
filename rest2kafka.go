@@ -151,7 +151,9 @@ func configureSASL(conf *sarama.Config, user, pass string) error {
 }
 
 // newSyncProducer builds and connects a shared, long-lived producer.
-func newSyncProducer() (sarama.SyncProducer, error) {
+// sarama.NewSyncProducer returns a producer that also implements
+// SyncProducerContext (send deadlines via SendMessagesContext).
+func newSyncProducer() (sarama.SyncProducerContext, error) {
 	conf, err := newProducerConfig()
 	if err != nil {
 		return nil, fmt.Errorf("producer config: %w", err)
@@ -159,11 +161,20 @@ func newSyncProducer() (sarama.SyncProducer, error) {
 	if err := configureSASL(conf, saslUsername, saslPassword); err != nil {
 		return nil, fmt.Errorf("sasl: %w", err)
 	}
-	return sarama.NewSyncProducer(strings.Split(*brokers, ","), conf)
+	producer, err := sarama.NewSyncProducer(strings.Split(*brokers, ","), conf)
+	if err != nil {
+		return nil, err
+	}
+	sp, ok := producer.(sarama.SyncProducerContext)
+	if !ok {
+		producer.Close()
+		return nil, errors.New("sarama producer does not support SendMessagesContext")
+	}
+	return sp, nil
 }
 
-// requestHandler serves POST /send against an injected sarama.SyncProducer.
-func requestHandler(producer sarama.SyncProducer) http.HandlerFunc {
+// requestHandler serves POST /send against an injected producer.
+func requestHandler(producer sarama.SyncProducerContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		req.Body = http.MaxBytesReader(w, req.Body, int64(*bodyLimit))
 
@@ -184,9 +195,9 @@ func requestHandler(producer sarama.SyncProducer) http.HandlerFunc {
 
 		msgs := prepareMessages(&decodedMessage.Messages, decodedMessage.Topic)
 		if err := sendWithDeadline(producer, msgs, *sendTimeout); err != nil {
-			if errors.Is(err, errSendTimeout) {
-				// Delivery status is unknown: sarama keeps retrying in the
-				// background, the batch may still land after this response.
+			if errors.Is(err, context.DeadlineExceeded) {
+				// The send deadline fired: delivery status is unknown, the
+				// batch may still be delivered after this response.
 				log.Printf("send timeout topic=%q messages=%d", decodedMessage.Topic, len(msgs))
 				writeJSON(w, http.StatusGatewayTimeout, batchResult{
 					Success: false,

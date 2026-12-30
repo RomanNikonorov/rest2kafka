@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -10,28 +11,25 @@ import (
 	"github.com/IBM/sarama/mocks"
 )
 
-// blockingProducer hangs in SendMessages until released.
+// blockingProducer hangs in SendMessagesContext until the deadline fires.
 type blockingProducer struct {
-	sarama.SyncProducer
-	release chan struct{}
+	sarama.SyncProducerContext
 }
 
-func (p blockingProducer) SendMessages(msgs []*sarama.ProducerMessage) error {
-	<-p.release
-	return nil
+func (blockingProducer) SendMessagesContext(ctx context.Context, msgs []*sarama.ProducerMessage) error {
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 func TestSendWithDeadlineTimeout(t *testing.T) {
-	p := blockingProducer{release: make(chan struct{})}
 	start := time.Now()
-	err := sendWithDeadline(p, nil, 20*time.Millisecond)
-	if !errors.Is(err, errSendTimeout) {
-		t.Fatalf("expected errSendTimeout, got %v", err)
+	err := sendWithDeadline(blockingProducer{}, nil, 20*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("timeout took too long: %v", elapsed)
 	}
-	close(p.release) // let the goroutine drain the buffered channel
 }
 
 func TestSendWithDeadlineSuccess(t *testing.T) {
@@ -46,25 +44,28 @@ func TestSendWithDeadlineFailurePassesThrough(t *testing.T) {
 	producer := mocks.NewSyncProducer(t, sarama.NewConfig())
 	producer.ExpectSendMessageAndFail(errors.New("boom"))
 	err := sendWithDeadline(producer, []*sarama.ProducerMessage{{Topic: "t"}}, time.Second)
-	if err == nil {
-		t.Fatal("expected the producer error to pass through")
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("expected the producer error to pass through, got %v", err)
 	}
 }
 
 // panicingProducer mimics a panic inside sarama (e.g. a corrupt frame).
 type panicingProducer struct {
-	sarama.SyncProducer
+	sarama.SyncProducerContext
 }
 
-func (panicingProducer) SendMessages(msgs []*sarama.ProducerMessage) error {
+func (panicingProducer) SendMessagesContext(ctx context.Context, msgs []*sarama.ProducerMessage) error {
 	panic("corrupt frame")
 }
 
-// A panic must become an error, not a process crash: the goroutine runs
-// outside net/http's per-connection recover.
-func TestSendWithDeadlinePanic(t *testing.T) {
-	err := sendWithDeadline(panicingProducer{}, nil, time.Second)
-	if err == nil || !strings.Contains(err.Error(), "send panic") {
-		t.Fatalf("expected 'send panic' error, got %v", err)
-	}
+// The send runs on the handler goroutine, so net/http's per-connection
+// recover applies: sendWithDeadline must propagate panics, not isolate
+// them in a helper goroutine (which would crash the process).
+func TestSendWithDeadlinePanicPropagates(t *testing.T) {
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("expected panic to propagate to the caller")
+		}
+	}()
+	_ = sendWithDeadline(panicingProducer{}, nil, time.Second)
 }

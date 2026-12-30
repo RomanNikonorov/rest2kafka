@@ -1,8 +1,8 @@
 package main
 
 import (
+	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/IBM/sarama"
@@ -10,29 +10,17 @@ import (
 
 var errSendTimeout = errors.New("send timeout: delivery status unknown")
 
-// sendWithDeadline bounds how long the handler waits for Kafka acks. On
-// timeout the delivery status is unknown: sarama cannot cancel an in-flight
-// SendMessages, so the batch may still be delivered after we respond
-// (at-least-once semantics) — sent/failed must stay 0 in that case.
-func sendWithDeadline(producer sarama.SyncProducer, msgs []*sarama.ProducerMessage, timeout time.Duration) error {
-	done := make(chan error, 1)
-	go func() {
-		// net/http recovers handler panics per connection, but this
-		// goroutine runs outside that protection: a panic inside sarama
-		// must be turned into an error, not into a process crash.
-		defer func() {
-			if r := recover(); r != nil {
-				done <- fmt.Errorf("send panic: %v", r)
-			}
-		}()
-		done <- producer.SendMessages(msgs)
-	}()
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case err := <-done:
-		return err
-	case <-timer.C:
-		return errSendTimeout
-	}
+// sendWithDeadline bounds how long the handler waits for Kafka acks.
+// SendMessagesContext returns once ctx is done; a message whose result
+// never arrived has an unknown delivery status — it may still be delivered
+// after we respond (at-least-once) — so on deadline the batch result keeps
+// sent/failed at 0. Messages that were never submitted surface in the
+// error as ErrMessageNotSubmitted; we still answer 504 for the whole batch
+// (conservative: the client must not assume nothing was delivered).
+// The call runs on the handler goroutine, so net/http's per-connection
+// panic recovery applies — no extra goroutine, no leak.
+func sendWithDeadline(producer sarama.SyncProducerContext, msgs []*sarama.ProducerMessage, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return producer.SendMessagesContext(ctx, msgs)
 }

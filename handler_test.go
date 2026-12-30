@@ -160,12 +160,10 @@ func TestHandlerSendTimeout(t *testing.T) {
 	*sendTimeout = 20 * time.Millisecond
 	defer func() { *sendTimeout = prev }()
 
-	p := blockingProducer{release: make(chan struct{})}
 	req := newRequest([]byte(`{"topic":"orders","messages":[{"key":"k","message":{"a":1}}]}`))
-	handler := requestHandler(p)
+	handler := requestHandler(blockingProducer{})
 	rec := httptest.NewRecorder()
 	handler(rec, req)
-	close(p.release)
 
 	if rec.Code != http.StatusGatewayTimeout {
 		t.Fatalf("expected 504, got %d", rec.Code)
