@@ -168,6 +168,8 @@ The application accepts the following command-line flags:
 - `-brokers`: Comma-separated list of Kafka broker addresses (default: `localhost:9092`)
 - `-username`: SASL username (optional, required for SASL authentication)
 - `-passwd`: SASL password (optional, required for SASL authentication)
+
+  Both `-username` and `-passwd` must be supplied together: exactly one of them makes the service refuse to start (`SASL credentials incomplete`) instead of silently connecting without authentication.
 - `-encription`: Encryption mode for SASL - either `256` (SHA-256) or `512` (SHA-512) (default: `256`)
 - `-bodylimit`: Maximum request body size in bytes (default: 4 MiB)
 - `-version`: Print the version and exit

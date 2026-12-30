@@ -63,14 +63,27 @@ func newProducerConfig() *sarama.Config {
 	return conf
 }
 
+// configureSASL enables SASL/SCRAM only when both credentials are present.
+// Exactly one of them is a configuration error: never fail open.
+func configureSASL(conf *sarama.Config, user, pass string) error {
+	if user == "" && pass == "" {
+		return nil
+	}
+	if user == "" || pass == "" {
+		return errors.New("SASL credentials incomplete: provide both username and password, or neither")
+	}
+	conf.Net.SASL.Enable = true
+	conf.Net.SASL.Handshake = true
+	conf.Net.SASL.User = user
+	conf.Net.SASL.Password = pass
+	return nil
+}
+
 // newSyncProducer builds and connects a shared, long-lived producer.
 func newSyncProducer() (sarama.SyncProducer, error) {
 	conf := newProducerConfig()
-	if *userName != "" && *passwd != "" {
-		conf.Net.SASL.Enable = true
-		conf.Net.SASL.Handshake = true
-		conf.Net.SASL.User = *userName
-		conf.Net.SASL.Password = *passwd
+	if err := configureSASL(conf, *userName, *passwd); err != nil {
+		return nil, fmt.Errorf("sasl: %w", err)
 	}
 	return sarama.NewSyncProducer(strings.Split(*brokers, ","), conf)
 }
