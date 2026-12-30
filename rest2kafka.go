@@ -42,18 +42,21 @@ var saslUsername, saslPassword string
 var scramHash string
 
 var (
-	userName    = flag.String("username", "", "The SASL username")
-	passwd      = flag.String("passwd", "", "Deprecated: visible in the process list; use REST2KAFKA_SASL_PASSWORD or -passwd-file")
-	passwdFile  = flag.String("passwd-file", "", "Path to a file with the SASL password (alternative to REST2KAFKA_SASL_PASSWORD)")
-	brokers     = flag.String("brokers", "localhost:9092", "The Kafka brokers to connect to, as a comma separated list")
-	scramSha    = flag.String("scram-sha", "256", "SCRAM hash for SASL: 256 or 512")
-	encription  = flag.String("encription", "", "Deprecated alias for -scram-sha")
-	kafkaTLS    = flag.Bool("kafka-tls", false, "Enable TLS to Kafka brokers (certificate verification is mandatory)")
-	kafkaCAFile = flag.String("kafka-ca-file", "", "PEM file with CA certificate(s) for Kafka TLS; system roots if empty")
-	tlsCert     = flag.String("tls-cert", "", "TLS certificate for the HTTP listener (enables HTTPS; requires -tls-key)")
-	tlsKey      = flag.String("tls-key", "", "TLS key for the HTTP listener (requires -tls-cert)")
-	bodyLimit   = flag.Int("bodylimit", defaultBodyLimit, "Max request body size in bytes")
-	showVersion = flag.Bool("version", false, "Print version and exit")
+	userName             = flag.String("username", "", "The SASL username")
+	passwd               = flag.String("passwd", "", "Deprecated: visible in the process list; use REST2KAFKA_SASL_PASSWORD or -passwd-file")
+	passwdFile           = flag.String("passwd-file", "", "Path to a file with the SASL password (alternative to REST2KAFKA_SASL_PASSWORD)")
+	brokers              = flag.String("brokers", "localhost:9092", "The Kafka brokers to connect to, as a comma separated list")
+	scramSha             = flag.String("scram-sha", "256", "SCRAM hash for SASL: 256 or 512")
+	encription           = flag.String("encription", "", "Deprecated alias for -scram-sha")
+	kafkaTLS             = flag.Bool("kafka-tls", false, "Enable TLS to Kafka brokers (certificate verification is mandatory)")
+	kafkaCAFile          = flag.String("kafka-ca-file", "", "PEM file with CA certificate(s) for Kafka TLS; system roots if empty")
+	tlsCert              = flag.String("tls-cert", "", "TLS certificate for the HTTP listener (enables HTTPS; requires -tls-key)")
+	tlsKey               = flag.String("tls-key", "", "TLS key for the HTTP listener (requires -tls-cert)")
+	bodyLimit            = flag.Int("bodylimit", defaultBodyLimit, "Max request body size in bytes")
+	listen               = flag.String("listen", ":8080", "HTTP listen address")
+	apiTokenFile         = flag.String("api-token-file", "", "Path to a file with the API token (alternative to REST2KAFKA_API_TOKEN)")
+	allowUnauthenticated = flag.Bool("allow-unauthenticated", false, "Serve /send without an API token; only for an isolated network")
+	showVersion          = flag.Bool("version", false, "Print version and exit")
 )
 
 // newProducerConfig builds the shared sarama configuration for the producer.
@@ -214,6 +217,16 @@ func main() {
 	if err := validateBodyLimit(*bodyLimit); err != nil {
 		log.Fatalf("invalid flags: %v", err)
 	}
+	token, err := loadAPIToken()
+	if err != nil {
+		log.Fatalf("invalid API token: %v", err)
+	}
+	if token == "" && !*allowUnauthenticated {
+		log.Fatalf("refusing to start: /send has no authentication; set %s or -api-token-file, or pass -allow-unauthenticated for an isolated network", apiTokenEnv)
+	}
+	if token == "" {
+		log.Printf("WARNING: /send is unauthenticated, use only inside an isolated network")
+	}
 	if *encription != "" {
 		log.Printf("WARNING: -encription is deprecated, use -scram-sha")
 		scramHash = *encription
@@ -229,11 +242,15 @@ func main() {
 	defer producer.Close()
 
 	router := http.NewServeMux()
-	router.HandleFunc("/send", requestHandler(producer))
+	send := requestHandler(producer)
+	if token != "" {
+		send = requireToken(send, token)
+	}
+	router.Handle("/send", send)
 	router.HandleFunc("/", serveIndex)
 
 	server := &http.Server{
-		Addr:              ":8080",
+		Addr:              *listen,
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
