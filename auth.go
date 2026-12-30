@@ -3,7 +3,6 @@ package main
 import (
 	"crypto/sha256"
 	"crypto/subtle"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -89,5 +88,5 @@ func sha256Sum(s string) [32]byte {
 
 func unauthorized(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", `Bearer realm="rest2kafka"`)
-	writeError(w, http.StatusUnauthorized, errors.New("unauthorized"))
+	writeError(w, http.StatusUnauthorized, "unauthorized")
 }

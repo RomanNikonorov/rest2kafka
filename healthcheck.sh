@@ -52,7 +52,7 @@ for arg in $args; do
 	# value-taking flags that the probe does not care about (keep in sync
 	# with rest2kafka.go): their values are skipped, so a value that reads
 	# "-listen" cannot be mistaken for the flag itself.
-	-username | -passwd | -passwd-file | -brokers | -scram-sha | -encription | -kafka-ca-file | -api-token-file | -bodylimit | -max-inflight | -send-timeout)
+	-username | -passwd | -passwd-file | -brokers | -scram-sha | -encription | -kafka-ca-file | -api-token-file | -bodylimit | -max-inflight | -send-timeout | -max-messages-per-request | -max-key-bytes | -allowed-topics | -tls-key)
 		next_is_value=other
 		;;
 	esac

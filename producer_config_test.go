@@ -83,6 +83,19 @@ func TestProducerConfigIdempotent(t *testing.T) {
 	}
 }
 
+// The sarama limit and the pre-send validation must share one constant,
+// otherwise requests can pass one check and fail the other.
+func TestProducerConfigMaxMessageBytes(t *testing.T) {
+	conf, err := newProducerConfig()
+	if err != nil {
+		t.Fatalf("newProducerConfig: %v", err)
+	}
+	if conf.Producer.MaxMessageBytes != maxMessageBytes {
+		t.Fatalf("Producer.MaxMessageBytes = %d, want the shared constant %d",
+			conf.Producer.MaxMessageBytes, maxMessageBytes)
+	}
+}
+
 func TestProducerConfigNetworkTimeouts(t *testing.T) {
 	conf, err := newProducerConfig()
 	if err != nil {

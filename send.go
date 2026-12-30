@@ -2,13 +2,14 @@ package main
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/IBM/sarama"
 )
 
-var errSendTimeout = errors.New("send timeout: delivery status unknown")
+// errSendTimeout is the public message for a fired send deadline: delivery
+// status is unknown because the batch may still be delivered afterwards.
+const errSendTimeout = "send timeout: delivery status unknown"
 
 // sendWithDeadline bounds how long the handler waits for Kafka acks.
 // SendMessagesContext returns once ctx is done; a message whose result
