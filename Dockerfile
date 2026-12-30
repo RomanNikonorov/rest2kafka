@@ -26,12 +26,16 @@ RUN openssl x509 -in /usr/local/share/ca-certificates/russian_trusted_root_ca_pe
     && update-ca-certificates \
     && apk del openssl \
     && adduser -D -u 10001 app
+COPY --chmod=755 healthcheck.sh /usr/local/bin/rest2kafka-healthcheck
 WORKDIR /app
 COPY --from=builder /out/rest2kafka /app/rest2kafka
 USER app
 EXPOSE 8080
-# --start-period: the process blocks in sarama.NewSyncProducer before the
-# HTTP server starts, so give a slow broker time before counting failures.
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 --start-period=30s \
-  CMD wget -qO- http://127.0.0.1:8080/ || exit 1
+# The healthcheck derives scheme (http/https) and host:port from the actual
+# command line, so it keeps working with -tls-cert/-tls-key and custom
+# -listen values. --start-period: the process blocks in sarama.NewSyncProducer
+# before the HTTP server starts, so give a slow broker time before counting
+# failures.
+HEALTHCHECK --interval=30s --timeout=10s --retries=3 --start-period=30s \
+  CMD ["rest2kafka-healthcheck"]
 ENTRYPOINT ["/app/rest2kafka"]

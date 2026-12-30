@@ -1,0 +1,31 @@
+name: security
+
+on:
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3df4ab11eba7bda6032a0b82a6bb43b11571feac # v7.0.1
+
+      # Same builder image as the Dockerfile. govulncheck reports only
+      # vulnerabilities reachable from the code; module-level findings
+      # without a call path are not failures. The image pins
+      # GOTOOLCHAIN=local, so the scan runs on a known toolchain and never
+      # downloads an unpinned one; if govulncheck@latest ever requires a
+      # newer Go than this image, bump the image digest instead.
+      - name: govulncheck
+        run: |
+          docker run --rm --entrypoint sh -v "$PWD:/repo" -w /repo \
+            -e CGO_ENABLED=0 \
+            docker.io/golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa \
+            -c 'go run golang.org/x/vuln/cmd/govulncheck@latest ./...'

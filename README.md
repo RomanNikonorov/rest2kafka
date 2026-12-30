@@ -4,15 +4,55 @@
 
 ## Run locally
 
-With Go 1.22.5 or newer and a reachable Kafka broker, run:
+With Go 1.27 or newer and a reachable Kafka broker, run:
 
 ```sh
-go run . -brokers localhost:9092
+REST2KAFKA_API_TOKEN=your_api_token go run . -brokers localhost:9092
 ```
 
-The HTTP server listens on port 8080. `-brokers` accepts a comma-separated list and defaults to `localhost:9092`. For Kafka SASL/SCRAM authentication, supply both `-username` and `-passwd`. The flag `-encription` (spelled this way in the CLI) selects the SCRAM hash: `256` (default) or `512`. `-bodylimit` sets the maximum request body size in bytes (default 4 MiB).
+The HTTP server listens on port 8080. `/send` requires an API token — the service refuses to start without one unless `-allow-unauthenticated` is passed; see [Authentication](#authentication). `-brokers` accepts a comma-separated list and defaults to `localhost:9092`. For Kafka SASL/SCRAM authentication, supply both a username and a password: the username via `-username` (or `REST2KAFKA_SASL_USERNAME`), the password via `REST2KAFKA_SASL_PASSWORD` or `-passwd-file` (the `-passwd` flag still works but is deprecated — it is visible in the process list). The flag `-scram-sha` selects the SCRAM hash: `256` (default) or `512`. `-bodylimit` sets the maximum request body size in bytes (default 4 MiB). See [TLS](#tls) for encrypting the HTTP and Kafka channels.
 
-The Kafka producer is created once at startup and reused for every request. The server shuts down gracefully on SIGINT/SIGTERM.
+The Kafka producer is created once at startup and reused for every request. It is an idempotent producer: retries never duplicate a record, which requires Kafka 0.11 or newer. The server shuts down gracefully on SIGINT/SIGTERM.
+
+## TLS
+
+Both the HTTP listener and the Kafka connection can be encrypted with TLS (minimum TLS 1.2 in both directions).
+
+**HTTP.** Pass `-tls-cert` and `-tls-key` together to serve HTTPS:
+
+```bash
+./rest2kafka -brokers=kafka:9092 -tls-cert=/certs/server.pem -tls-key=/certs/server.key
+```
+
+**Kafka.** Pass `-kafka-tls` to connect to the brokers over TLS. Certificate verification is mandatory — `InsecureSkipVerify` is never allowed. The system trust store is used by default; supply a private CA with `-kafka-ca-file`:
+
+```bash
+./rest2kafka -brokers=kafka.internal:9093 -kafka-tls -kafka-ca-file=/certs/kafka-ca.pem
+```
+
+Without TLS, SCRAM only protects the password from passive eavesdropping: an active man-in-the-middle with a forged broker can record the SCRAM dialog and crack the password offline, and all message bodies travel in cleartext. Use TLS whenever the network is not fully trusted.
+
+The SCRAM hash is selected with `-scram-sha` (`256` or `512`). The old flag `-encription` still works as a deprecated alias and logs a warning at startup; combining it with an explicit `-scram-sha` is rejected.
+
+## Authentication
+
+`/send` is protected with a Bearer token. The service **refuses to start** when no token is configured, unless `-allow-unauthenticated` is passed explicitly. The token must be at least 16 characters and comes from one of:
+
+- the `REST2KAFKA_API_TOKEN` environment variable;
+- a file pointed to by `-api-token-file` (e.g. a Docker/Kubernetes secret mount; surrounding whitespace is trimmed). When both sources are set they must contain the same value.
+
+Requests without a valid token get `401` with `WWW-Authenticate: Bearer realm="rest2kafka"`. The comparison is constant-time; the token is never logged.
+
+```bash
+export REST2KAFKA_API_TOKEN=$(openssl rand -hex 24)
+./rest2kafka -brokers=kafka:9092 &
+curl -X POST http://localhost:8080/send \
+  -H "Authorization: Bearer $REST2KAFKA_API_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"topic":"orders","messages":[{"key":"order-42","message":{"status":"paid"}}]}'
+```
+
+`-allow-unauthenticated` serves `/send` without any check — use it only inside an isolated network where nothing else can reach port 8080. Any web page in a browser on such a network can otherwise post to the gateway (a `text/plain` request needs no CORS preflight). Bind the listener to a specific interface with `-listen` (e.g. `-listen=127.0.0.1:8080`) to restrict access further.
 
 ## Installation
 
@@ -29,11 +69,16 @@ go build -o rest2kafka .
 Run the application:
 
 ```bash
-# Basic usage (without SASL authentication)
-./rest2kafka -brokers=localhost:9092
+# Basic usage (API token required; see Authentication)
+REST2KAFKA_API_TOKEN=your_api_token ./rest2kafka -brokers=localhost:9092
 
-# With SASL authentication
-./rest2kafka -brokers=localhost:9092 -username=your_username -passwd=your_password -encription=256
+# With SASL authentication (password from the environment)
+REST2KAFKA_SASL_PASSWORD=your_password REST2KAFKA_API_TOKEN=your_api_token \
+  ./rest2kafka -brokers=localhost:9092 -username=your_username -scram-sha=256
+
+# With SASL authentication (password from a file, e.g. a Docker/K8s secret)
+REST2KAFKA_API_TOKEN=your_api_token \
+  ./rest2kafka -brokers=localhost:9092 -username=your_username -passwd-file=/run/secrets/sasl_password -scram-sha=256
 ```
 
 ### Option 2: Using Docker
@@ -47,22 +92,22 @@ docker build -t rest2kafka .
 Run the container:
 
 ```bash
-# Basic usage (without SASL authentication)
-docker run -d -p 8080:8080 rest2kafka -brokers=kafka-broker:9092
+# Basic usage (API token required; see Authentication)
+docker run -d -p 8080:8080 \
+  -e REST2KAFKA_API_TOKEN=your_api_token \
+  rest2kafka -brokers=kafka-broker:9092
 
-# With SASL authentication (SHA-256)
-docker run -d -p 8080:8080 rest2kafka \
-  -brokers=kafka-broker:9092 \
-  -username=your_username \
-  -passwd=your_password \
-  -encription=256
+# With SASL authentication (SHA-256); password via environment variable
+docker run -d -p 8080:8080 \
+  -e REST2KAFKA_API_TOKEN=your_api_token \
+  -e REST2KAFKA_SASL_PASSWORD=your_password \
+  rest2kafka -brokers=kafka-broker:9092 -username=your_username -scram-sha=256
 
 # With SASL authentication (SHA-512)
-docker run -d -p 8080:8080 rest2kafka \
-  -brokers=kafka-broker:9092 \
-  -username=your_username \
-  -passwd=your_password \
-  -encription=512
+docker run -d -p 8080:8080 \
+  -e REST2KAFKA_API_TOKEN=your_api_token \
+  -e REST2KAFKA_SASL_PASSWORD=your_password \
+  rest2kafka -brokers=kafka-broker:9092 -username=your_username -scram-sha=512
 ```
 
 ### Option 3: Using Docker Compose
@@ -78,6 +123,8 @@ services:
     ports:
       - "8080:8080"
     command: ["-brokers=kafka:9092"]
+    environment:
+      REST2KAFKA_API_TOKEN: your_api_token
     depends_on:
       - kafka
     networks:
@@ -116,7 +163,7 @@ Run with Docker Compose:
 docker-compose up -d
 ```
 
-For SASL authentication with Docker Compose, modify the `rest2kafka` service command:
+For SASL authentication with Docker Compose, pass the username in the command and the password via the environment:
 
 ```yaml
 services:
@@ -124,11 +171,13 @@ services:
     build: .
     ports:
       - "8080:8080"
-    command: 
+    command:
       - "-brokers=kafka:9092"
       - "-username=your_username"
-      - "-passwd=your_password"
-      - "-encription=256"
+      - "-scram-sha=256"
+    environment:
+      REST2KAFKA_API_TOKEN: your_api_token
+      REST2KAFKA_SASL_PASSWORD: your_password
     depends_on:
       - kafka
     networks:
@@ -166,10 +215,25 @@ docker run --rm docker.io/romannikonorov/rest2kafka:1.0.4 -version
 The application accepts the following command-line flags:
 
 - `-brokers`: Comma-separated list of Kafka broker addresses (default: `localhost:9092`)
-- `-username`: SASL username (optional, required for SASL authentication)
-- `-passwd`: SASL password (optional, required for SASL authentication)
-- `-encription`: Encryption mode for SASL - either `256` (SHA-256) or `512` (SHA-512) (default: `256`)
-- `-bodylimit`: Maximum request body size in bytes (default: 4 MiB)
+- `-username`: SASL username (optional, required for SASL authentication); can also be set via `REST2KAFKA_SASL_USERNAME`
+- `-passwd`: SASL password (optional, required for SASL authentication). **Deprecated** — the value is visible in the process list (`ps aux`, `docker inspect`); use `REST2KAFKA_SASL_PASSWORD` or `-passwd-file` instead. If the flag is used, a warning is logged at startup.
+- `-passwd-file`: path to a file containing the SASL password (alternative to `REST2KAFKA_SASL_PASSWORD`, e.g. a Docker/Kubernetes secret mount)
+
+  Password sources are checked in order: `-passwd-file`, then `REST2KAFKA_SASL_PASSWORD`, then the deprecated `-passwd` flag. A configured but unreadable or empty file is a startup error — the service never silently falls back to another source.
+
+  Both username and password must be supplied together: exactly one of them makes the service refuse to start (`SASL credentials incomplete`) instead of silently connecting without authentication.
+- `-encription`: **Deprecated alias** for `-scram-sha`; kept for compatibility, logs a warning
+- `-scram-sha`: SCRAM hash for SASL — `256` (SHA-256, default) or `512` (SHA-512)
+- `-kafka-tls`: enable TLS to the Kafka brokers (certificate verification is mandatory)
+- `-kafka-ca-file`: PEM file with CA certificate(s) for Kafka TLS; system roots are used when empty. Requires `-kafka-tls`
+- `-tls-cert`: TLS certificate for the HTTP listener; enables HTTPS, must be set together with `-tls-key`
+- `-tls-key`: TLS key for the HTTP listener
+- `-listen`: HTTP listen address (default: `:8080`); bind to a specific interface to restrict access
+- `-api-token-file`: path to a file with the API token for `/send` (alternative to `REST2KAFKA_API_TOKEN`); see [Authentication](#authentication)
+- `-allow-unauthenticated`: serve `/send` without a token; only for an isolated network. Without a token and without this flag the service refuses to start
+- `-send-timeout`: max time to wait for Kafka acks before responding `504` (default: 30s); must be positive
+- `-max-inflight`: max concurrent `/send` requests; excess requests get `503` with `Retry-After: 1` (default: 64); must be positive
+- `-bodylimit`: Maximum request body size in bytes; must be greater than 0 (default: 4 MiB). Note: the request body is read under a fixed 30s server read deadline, so very large bodies on slow links can be cut off mid-upload
 - `-version`: Print the version and exit
 
 ## Usage
@@ -177,8 +241,9 @@ The application accepts the following command-line flags:
 Send messages to Kafka through the REST API:
 
 ```bash
-# Send a single message
+# Send a single message (token via REST2KAFKA_API_TOKEN, see Authentication)
 curl -X POST http://localhost:8080/send \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "topic": "my-topic",
@@ -193,6 +258,7 @@ curl -X POST http://localhost:8080/send \
 
 # Send multiple messages
 curl -X POST http://localhost:8080/send \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "topic": "my-topic",
@@ -213,6 +279,7 @@ curl -X POST http://localhost:8080/send \
 
 ```sh
 curl http://localhost:8080/send \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"topic":"orders","messages":[{"key":"order-42","message":{"status":"paid"}}]}'
 ```
@@ -221,5 +288,8 @@ Responses are JSON: `{"sent": N, "failed": M, "errors": [...], "success": bool}`
 
 - `200` — the batch was processed; check `success`/`sent`/`failed` in the body for partial failures.
 - `400` — malformed JSON or an invalid topic.
-- `413` — request body larger than `-bodylimit`.
+- `401` — missing or wrong `Authorization: Bearer` token on `/send`.
 - `404` — any other path.
+- `413` — request body larger than `-bodylimit`.
+- `503` — more than `-max-inflight` concurrent requests; retry after the `Retry-After` interval.
+- `504` — Kafka did not ack within `-send-timeout`; **delivery status is unknown** — the batch may still be delivered after the response (at-least-once).
