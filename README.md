@@ -231,6 +231,8 @@ The application accepts the following command-line flags:
 - `-listen`: HTTP listen address (default: `:8080`); bind to a specific interface to restrict access
 - `-api-token-file`: path to a file with the API token for `/send` (alternative to `REST2KAFKA_API_TOKEN`); see [Authentication](#authentication)
 - `-allow-unauthenticated`: serve `/send` without a token; only for an isolated network. Without a token and without this flag the service refuses to start
+- `-send-timeout`: max time to wait for Kafka acks before responding `504` (default: 30s); must be positive
+- `-max-inflight`: max concurrent `/send` requests; excess requests get `503` with `Retry-After: 1` (default: 64); must be positive
 - `-bodylimit`: Maximum request body size in bytes; must be greater than 0 (default: 4 MiB)
 - `-version`: Print the version and exit
 
@@ -289,3 +291,5 @@ Responses are JSON: `{"sent": N, "failed": M, "errors": [...], "success": bool}`
 - `401` — missing or wrong `Authorization: Bearer` token on `/send`.
 - `404` — any other path.
 - `413` — request body larger than `-bodylimit`.
+- `503` — more than `-max-inflight` concurrent requests; retry after the `Retry-After` interval.
+- `504` — Kafka did not ack within `-send-timeout`; **delivery status is unknown** — the batch may still be delivered after the response (at-least-once).

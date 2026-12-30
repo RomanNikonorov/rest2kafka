@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/IBM/sarama"
 	"github.com/IBM/sarama/mocks"
@@ -149,5 +150,31 @@ func TestHandlerSendFailure(t *testing.T) {
 	}
 	if result.Failed != 1 {
 		t.Fatalf("expected 1 failed, got %d", result.Failed)
+	}
+}
+
+// A stalled Kafka must produce 504 with an unknown delivery status, not a
+// hang: sent/failed stay 0 because the batch may still be delivered later.
+func TestHandlerSendTimeout(t *testing.T) {
+	prev := *sendTimeout
+	*sendTimeout = 20 * time.Millisecond
+	defer func() { *sendTimeout = prev }()
+
+	p := blockingProducer{release: make(chan struct{})}
+	req := newRequest([]byte(`{"topic":"orders","messages":[{"key":"k","message":{"a":1}}]}`))
+	handler := requestHandler(p)
+	rec := httptest.NewRecorder()
+	handler(rec, req)
+	close(p.release)
+
+	if rec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("expected 504, got %d", rec.Code)
+	}
+	var result batchResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatalf("bad JSON response: %v", err)
+	}
+	if result.Success || result.Sent != 0 || result.Failed != 0 {
+		t.Fatalf("unexpected result: %+v", result)
 	}
 }

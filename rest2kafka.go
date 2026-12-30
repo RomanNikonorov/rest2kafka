@@ -29,6 +29,32 @@ func validateBodyLimit(n int) error {
 	return nil
 }
 
+// validateLimits rejects non-positive send-timeout / max-inflight values at
+// startup; both are used as deadlines and semaphore sizes.
+func validateLimits(sendTimeout time.Duration, maxInflight int) error {
+	if sendTimeout <= 0 {
+		return fmt.Errorf("send-timeout must be positive, got %v", sendTimeout)
+	}
+	if maxInflight <= 0 {
+		return fmt.Errorf("max-inflight must be positive, got %d", maxInflight)
+	}
+	return nil
+}
+
+// newHTTPServer builds the listener with explicit timeouts: a client
+// dribbling a body or idling on a connection must not hold a goroutine
+// forever (CWE-400).
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second, // bounded by bodylimit; slow bodies are cut off
+		WriteTimeout:      60 * time.Second, // >= send-timeout, with room to write the response
+		IdleTimeout:       120 * time.Second,
+	}
+}
+
 // version is set at build time via -ldflags "-X main.version=<version>"
 // (Dockerfile ARG VERSION, default "dev" for local builds).
 var version = "dev"
@@ -56,6 +82,8 @@ var (
 	listen               = flag.String("listen", ":8080", "HTTP listen address")
 	apiTokenFile         = flag.String("api-token-file", "", "Path to a file with the API token (alternative to REST2KAFKA_API_TOKEN)")
 	allowUnauthenticated = flag.Bool("allow-unauthenticated", false, "Serve /send without an API token; only for an isolated network")
+	sendTimeout          = flag.Duration("send-timeout", 30*time.Second, "Max time to wait for Kafka acks before responding 504")
+	maxInflight          = flag.Int("max-inflight", 64, "Max concurrent /send requests")
 	showVersion          = flag.Bool("version", false, "Print version and exit")
 )
 
@@ -72,6 +100,10 @@ func newProducerConfig() (*sarama.Config, error) {
 	// Net.MaxOpenRequests == 1 (default is 5).
 	conf.Producer.Idempotent = true
 	conf.Net.MaxOpenRequests = 1
+	// Explicit network timeouts instead of sarama's silent 30s defaults.
+	conf.Net.DialTimeout = 10 * time.Second
+	conf.Net.ReadTimeout = 30 * time.Second
+	conf.Net.WriteTimeout = 10 * time.Second
 	// SyncProducer must flush each batch immediately. If any of the three
 	// Flush settings is non-zero, sarama batches until the limit or the
 	// Frequency timer is hit and SendMessages blocks for the whole period.
@@ -148,7 +180,17 @@ func requestHandler(producer sarama.SyncProducer) http.HandlerFunc {
 		}
 
 		msgs := prepareMessages(&decodedMessage.Messages, decodedMessage.Topic)
-		if err := producer.SendMessages(msgs); err != nil {
+		if err := sendWithDeadline(producer, msgs, *sendTimeout); err != nil {
+			if errors.Is(err, errSendTimeout) {
+				// Delivery status is unknown: sarama keeps retrying in the
+				// background, the batch may still land after this response.
+				log.Printf("send timeout topic=%q messages=%d", decodedMessage.Topic, len(msgs))
+				writeJSON(w, http.StatusGatewayTimeout, batchResult{
+					Success: false,
+					Errors:  []string{errSendTimeout.Error()},
+				})
+				return
+			}
 			res := newResult()
 			appendSendResult(res, msgs, err)
 			writeJSON(w, http.StatusOK, res)
@@ -217,6 +259,9 @@ func main() {
 	if err := validateBodyLimit(*bodyLimit); err != nil {
 		log.Fatalf("invalid flags: %v", err)
 	}
+	if err := validateLimits(*sendTimeout, *maxInflight); err != nil {
+		log.Fatalf("invalid flags: %v", err)
+	}
 	token, err := loadAPIToken()
 	if err != nil {
 		log.Fatalf("invalid API token: %v", err)
@@ -246,14 +291,11 @@ func main() {
 	if token != "" {
 		send = requireToken(send, token)
 	}
-	router.Handle("/send", send)
+	// Shed load before reading bodies and authenticating.
+	router.Handle("/send", limitInflight(send, make(chan struct{}, *maxInflight)))
 	router.HandleFunc("/", serveIndex)
 
-	server := &http.Server{
-		Addr:              *listen,
-		Handler:           router,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	server := newHTTPServer(*listen, router)
 	if *tlsCert != "" {
 		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}

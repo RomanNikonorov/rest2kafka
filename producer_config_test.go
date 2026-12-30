@@ -82,3 +82,22 @@ func TestProducerConfigIdempotent(t *testing.T) {
 		t.Fatalf("Net.MaxOpenRequests = %d, want 1", conf.Net.MaxOpenRequests)
 	}
 }
+
+func TestProducerConfigNetworkTimeouts(t *testing.T) {
+	conf, err := newProducerConfig()
+	if err != nil {
+		t.Fatalf("newProducerConfig: %v", err)
+	}
+	if conf.Net.DialTimeout == 0 {
+		t.Fatal("Net.DialTimeout must be set explicitly")
+	}
+	if conf.Net.ReadTimeout == 0 {
+		t.Fatal("Net.ReadTimeout must be set explicitly")
+	}
+	if conf.Net.WriteTimeout == 0 {
+		t.Fatal("Net.WriteTimeout must be set explicitly")
+	}
+	if err := conf.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
