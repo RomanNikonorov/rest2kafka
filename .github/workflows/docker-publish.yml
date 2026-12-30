@@ -1,0 +1,93 @@
+name: docker-publish
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: write # push the git tag after a successful image push
+  attestations: write # buildx provenance attestation
+
+concurrency:
+  group: docker-publish
+  cancel-in-progress: false # two pushes must not claim the same version
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3df4ab11eba7bda6032a0b82a6bb43b11571feac # v7.0.1
+        with:
+          fetch-depth: 0 # need all tags to compute the next version
+
+      - name: Compute version
+        id: version
+        run: |
+          set -euo pipefail
+          git fetch --tags --quiet
+          latest=$(git tag --list 'v1.0.*' --sort=-v:refname | head -n 1 || true)
+          if [ -z "$latest" ]; then
+            version=1.0.4
+          else
+            patch=$(printf '%s' "$latest" | sed -nE 's/^v1\.0\.([0-9]+)$/\1/p')
+            if [ -z "$patch" ]; then
+              echo "::error::unexpected tag format: $latest"
+              exit 1
+            fi
+            version="1.0.$((patch + 1))"
+          fi
+          image="docker.io/${{ secrets.DOCKERHUB_USERNAME }}/rest2kafka"
+          {
+            echo "version=$version"
+            echo "image=$image"
+            echo "minor=$(cut -d. -f1,2 <<<"$version")"
+            echo "major=$(cut -d. -f1 <<<"$version")"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+          tags: |
+            ${{ steps.version.outputs.image }}:${{ steps.version.outputs.version }}
+            ${{ steps.version.outputs.image }}:${{ steps.version.outputs.minor }}
+            ${{ steps.version.outputs.image }}:${{ steps.version.outputs.major }}
+            ${{ steps.version.outputs.image }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: mode=min
+          labels: |
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Push git tag
+        run: |
+          set -euo pipefail
+          git tag "v${{ steps.version.outputs.version }}"
+          git push origin "v${{ steps.version.outputs.version }}"
+
+      - name: Summary
+        run: |
+          digest=$(docker buildx imagetools inspect "${{ steps.version.outputs.image }}:${{ steps.version.outputs.version }}" --format '{{.Manifest.Digest}}')
+          {
+            echo "### Published \`${{ steps.version.outputs.version }}\`"
+            echo ""
+            echo "- Image: \`${{ steps.version.outputs.image }}:${{ steps.version.outputs.version }}\` (plus \`:${{ steps.version.outputs.minor }}\`, \`:${{ steps.version.outputs.major }}\`, \`:latest\`)"
+            echo "- Digest: \`${digest}\`"
+            echo "- Platforms: linux/amd64, linux/arm64"
+            echo "- Git tag: \`v${{ steps.version.outputs.version }}\`"
+            echo "- Commit: \`${{ github.sha }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

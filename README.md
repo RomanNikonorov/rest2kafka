@@ -135,6 +135,32 @@ services:
       - kafka-network
 ```
 
+## Published image
+
+Every push to `master` builds the image and publishes it to Docker Hub as
+`docker.io/romannikonorov/rest2kafka`, with the version's third digit
+incremented on each build (`1.0.4`, `1.0.5`, …). Images are built for
+`linux/amd64` and `linux/arm64` and carry a provenance attestation.
+Each release is tagged with the full version plus the `1.0`, `1` and
+`latest` aliases:
+
+```bash
+docker pull docker.io/romannikonorov/rest2kafka:1.0.4
+docker pull docker.io/romannikonorov/rest2kafka:1.0
+docker pull docker.io/romannikonorov/rest2kafka:latest
+```
+
+The CI workflow needs two repository secrets: `DOCKERHUB_USERNAME` and
+`DOCKERHUB_TOKEN` (a Docker Hub access token with Read/Write scope, not
+the account password).
+
+The version is baked into the binary; check it without a Kafka broker:
+
+```bash
+docker run --rm docker.io/romannikonorov/rest2kafka:1.0.4 -version
+# rest2kafka 1.0.4
+```
+
 ## Configuration
 
 The application accepts the following command-line flags:
@@ -144,6 +170,7 @@ The application accepts the following command-line flags:
 - `-passwd`: SASL password (optional, required for SASL authentication)
 - `-encription`: Encryption mode for SASL - either `256` (SHA-256) or `512` (SHA-512) (default: `256`)
 - `-bodylimit`: Maximum request body size in bytes (default: 4 MiB)
+- `-version`: Print the version and exit
 
 ## Usage
 
