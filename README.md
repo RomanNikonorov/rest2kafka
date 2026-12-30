@@ -10,9 +10,29 @@ With Go 1.27 or newer and a reachable Kafka broker, run:
 go run . -brokers localhost:9092
 ```
 
-The HTTP server listens on port 8080. `-brokers` accepts a comma-separated list and defaults to `localhost:9092`. For Kafka SASL/SCRAM authentication, supply both a username and a password: the username via `-username` (or `REST2KAFKA_SASL_USERNAME`), the password via `REST2KAFKA_SASL_PASSWORD` or `-passwd-file` (the `-passwd` flag still works but is deprecated — it is visible in the process list). The flag `-encription` (spelled this way in the CLI) selects the SCRAM hash: `256` (default) or `512`. `-bodylimit` sets the maximum request body size in bytes (default 4 MiB).
+The HTTP server listens on port 8080. `-brokers` accepts a comma-separated list and defaults to `localhost:9092`. For Kafka SASL/SCRAM authentication, supply both a username and a password: the username via `-username` (or `REST2KAFKA_SASL_USERNAME`), the password via `REST2KAFKA_SASL_PASSWORD` or `-passwd-file` (the `-passwd` flag still works but is deprecated — it is visible in the process list). The flag `-scram-sha` selects the SCRAM hash: `256` (default) or `512`. `-bodylimit` sets the maximum request body size in bytes (default 4 MiB). See [TLS](#tls) for encrypting the HTTP and Kafka channels.
 
 The Kafka producer is created once at startup and reused for every request. The server shuts down gracefully on SIGINT/SIGTERM.
+
+## TLS
+
+Both the HTTP listener and the Kafka connection can be encrypted with TLS (minimum TLS 1.2 in both directions).
+
+**HTTP.** Pass `-tls-cert` and `-tls-key` together to serve HTTPS:
+
+```bash
+./rest2kafka -brokers=kafka:9092 -tls-cert=/certs/server.pem -tls-key=/certs/server.key
+```
+
+**Kafka.** Pass `-kafka-tls` to connect to the brokers over TLS. Certificate verification is mandatory — `InsecureSkipVerify` is never allowed. The system trust store is used by default; supply a private CA with `-kafka-ca-file`:
+
+```bash
+./rest2kafka -brokers=kafka.internal:9093 -kafka-tls -kafka-ca-file=/certs/kafka-ca.pem
+```
+
+Without TLS, SCRAM only protects the password from passive eavesdropping: an active man-in-the-middle with a forged broker can record the SCRAM dialog and crack the password offline, and all message bodies travel in cleartext. Use TLS whenever the network is not fully trusted.
+
+The SCRAM hash is selected with `-scram-sha` (`256` or `512`). The old flag `-encription` still works as a deprecated alias and logs a warning at startup; combining it with an explicit `-scram-sha` is rejected.
 
 ## Installation
 
@@ -33,10 +53,10 @@ Run the application:
 ./rest2kafka -brokers=localhost:9092
 
 # With SASL authentication (password from the environment)
-REST2KAFKA_SASL_PASSWORD=your_password ./rest2kafka -brokers=localhost:9092 -username=your_username -encription=256
+REST2KAFKA_SASL_PASSWORD=your_password ./rest2kafka -brokers=localhost:9092 -username=your_username -scram-sha=256
 
 # With SASL authentication (password from a file, e.g. a Docker/K8s secret)
-./rest2kafka -brokers=localhost:9092 -username=your_username -passwd-file=/run/secrets/sasl_password -encription=256
+./rest2kafka -brokers=localhost:9092 -username=your_username -passwd-file=/run/secrets/sasl_password -scram-sha=256
 ```
 
 ### Option 2: Using Docker
@@ -56,12 +76,12 @@ docker run -d -p 8080:8080 rest2kafka -brokers=kafka-broker:9092
 # With SASL authentication (SHA-256); password via environment variable
 docker run -d -p 8080:8080 \
   -e REST2KAFKA_SASL_PASSWORD=your_password \
-  rest2kafka -brokers=kafka-broker:9092 -username=your_username -encription=256
+  rest2kafka -brokers=kafka-broker:9092 -username=your_username -scram-sha=256
 
 # With SASL authentication (SHA-512)
 docker run -d -p 8080:8080 \
   -e REST2KAFKA_SASL_PASSWORD=your_password \
-  rest2kafka -brokers=kafka-broker:9092 -username=your_username -encription=512
+  rest2kafka -brokers=kafka-broker:9092 -username=your_username -scram-sha=512
 ```
 
 ### Option 3: Using Docker Compose
@@ -126,7 +146,7 @@ services:
     command:
       - "-brokers=kafka:9092"
       - "-username=your_username"
-      - "-encription=256"
+      - "-scram-sha=256"
     environment:
       REST2KAFKA_SASL_PASSWORD: your_password
     depends_on:
@@ -173,7 +193,12 @@ The application accepts the following command-line flags:
   Password sources are checked in order: `-passwd-file`, then `REST2KAFKA_SASL_PASSWORD`, then the deprecated `-passwd` flag. A configured but unreadable or empty file is a startup error — the service never silently falls back to another source.
 
   Both username and password must be supplied together: exactly one of them makes the service refuse to start (`SASL credentials incomplete`) instead of silently connecting without authentication.
-- `-encription`: Encryption mode for SASL - either `256` (SHA-256) or `512` (SHA-512) (default: `256`)
+- `-encription`: **Deprecated alias** for `-scram-sha`; kept for compatibility, logs a warning
+- `-scram-sha`: SCRAM hash for SASL — `256` (SHA-256, default) or `512` (SHA-512)
+- `-kafka-tls`: enable TLS to the Kafka brokers (certificate verification is mandatory)
+- `-kafka-ca-file`: PEM file with CA certificate(s) for Kafka TLS; system roots are used when empty. Requires `-kafka-tls`
+- `-tls-cert`: TLS certificate for the HTTP listener; enables HTTPS, must be set together with `-tls-key`
+- `-tls-key`: TLS key for the HTTP listener
 - `-bodylimit`: Maximum request body size in bytes (default: 4 MiB)
 - `-version`: Print the version and exit
 

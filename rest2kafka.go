@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -27,18 +28,27 @@ var version = "dev"
 // environment variable or file); main fills them in right after flag parsing.
 var saslUsername, saslPassword string
 
+// scramHash is the effective SCRAM hash, resolved from -scram-sha (or the
+// deprecated -encription alias) in main; newProducerConfig reads it.
+var scramHash string
+
 var (
 	userName    = flag.String("username", "", "The SASL username")
 	passwd      = flag.String("passwd", "", "Deprecated: visible in the process list; use REST2KAFKA_SASL_PASSWORD or -passwd-file")
 	passwdFile  = flag.String("passwd-file", "", "Path to a file with the SASL password (alternative to REST2KAFKA_SASL_PASSWORD)")
 	brokers     = flag.String("brokers", "localhost:9092", "The Kafka brokers to connect to, as a comma separated list")
-	encription  = flag.String("encription", "256", "Encription mode 256 or 512")
+	scramSha    = flag.String("scram-sha", "256", "SCRAM hash for SASL: 256 or 512")
+	encription  = flag.String("encription", "", "Deprecated alias for -scram-sha")
+	kafkaTLS    = flag.Bool("kafka-tls", false, "Enable TLS to Kafka brokers (certificate verification is mandatory)")
+	kafkaCAFile = flag.String("kafka-ca-file", "", "PEM file with CA certificate(s) for Kafka TLS; system roots if empty")
+	tlsCert     = flag.String("tls-cert", "", "TLS certificate for the HTTP listener (enables HTTPS; requires -tls-key)")
+	tlsKey      = flag.String("tls-key", "", "TLS key for the HTTP listener (requires -tls-cert)")
 	bodyLimit   = flag.Int("bodylimit", defaultBodyLimit, "Max request body size in bytes")
 	showVersion = flag.Bool("version", false, "Print version and exit")
 )
 
 // newProducerConfig builds the shared sarama configuration for the producer.
-func newProducerConfig() *sarama.Config {
+func newProducerConfig() (*sarama.Config, error) {
 	conf := sarama.NewConfig()
 	conf.Producer.Retry.Max = 3
 	conf.Producer.RequiredAcks = sarama.WaitForAll
@@ -53,7 +63,7 @@ func newProducerConfig() *sarama.Config {
 	conf.Producer.Flush.MaxMessages = 0
 	conf.ClientID = "rest2kafka"
 
-	switch *encription {
+	switch scramHash {
 	case "256":
 		conf.Net.SASL.Mechanism = sarama.SASLTypeSCRAMSHA256
 		conf.Net.SASL.SCRAMClientGeneratorFunc = func() sarama.SCRAMClient {
@@ -65,7 +75,10 @@ func newProducerConfig() *sarama.Config {
 			return &XDGSCRAMClient{HashGeneratorFcn: SHA512}
 		}
 	}
-	return conf
+	if err := configureKafkaTLS(conf, *kafkaTLS, *kafkaCAFile); err != nil {
+		return nil, err
+	}
+	return conf, nil
 }
 
 // configureSASL enables SASL/SCRAM only when both credentials are present.
@@ -86,7 +99,10 @@ func configureSASL(conf *sarama.Config, user, pass string) error {
 
 // newSyncProducer builds and connects a shared, long-lived producer.
 func newSyncProducer() (sarama.SyncProducer, error) {
-	conf := newProducerConfig()
+	conf, err := newProducerConfig()
+	if err != nil {
+		return nil, fmt.Errorf("producer config: %w", err)
+	}
 	if err := configureSASL(conf, saslUsername, saslPassword); err != nil {
 		return nil, fmt.Errorf("sasl: %w", err)
 	}
@@ -172,8 +188,20 @@ func main() {
 	if err != nil {
 		log.Fatalf("invalid SASL password: %v", err)
 	}
-	if *encription != "256" && *encription != "512" {
-		log.Fatalf("invalid encription %q, want 256 or 512", *encription)
+	scramExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "scram-sha" {
+			scramExplicit = true
+		}
+	})
+	if err := validateTLSSettings(*tlsCert, *tlsKey, *kafkaCAFile, *kafkaTLS, *scramSha, *encription, scramExplicit); err != nil {
+		log.Fatalf("invalid TLS/SCRAM settings: %v", err)
+	}
+	if *encription != "" {
+		log.Printf("WARNING: -encription is deprecated, use -scram-sha")
+		scramHash = *encription
+	} else {
+		scramHash = *scramSha
 	}
 	fmt.Printf("Working with brokers %s\n", *brokers)
 
@@ -192,9 +220,12 @@ func main() {
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	if *tlsCert != "" {
+		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
 
 	go func() {
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := listenAndServe(server, *tlsCert, *tlsKey); err != nil && err != http.ErrServerClosed {
 			log.Printf("HTTP server error: %v", err)
 		}
 	}()

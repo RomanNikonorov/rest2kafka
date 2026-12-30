@@ -7,11 +7,14 @@ import (
 )
 
 func TestNewProducerConfigSASL256(t *testing.T) {
-	prev := *encription
-	*encription = "256"
-	defer func() { *encription = prev }()
+	prev := scramHash
+	scramHash = "256"
+	defer func() { scramHash = prev }()
 
-	conf := newProducerConfig()
+	conf, err := newProducerConfig()
+	if err != nil {
+		t.Fatalf("newProducerConfig: %v", err)
+	}
 	if conf.Net.SASL.Mechanism != sarama.SASLTypeSCRAMSHA256 {
 		t.Fatalf("expected SCRAM-SHA-256, got %q", conf.Net.SASL.Mechanism)
 	}
@@ -21,11 +24,14 @@ func TestNewProducerConfigSASL256(t *testing.T) {
 }
 
 func TestNewProducerConfigSASL512(t *testing.T) {
-	prev := *encription
-	*encription = "512"
-	defer func() { *encription = prev }()
+	prev := scramHash
+	scramHash = "512"
+	defer func() { scramHash = prev }()
 
-	conf := newProducerConfig()
+	conf, err := newProducerConfig()
+	if err != nil {
+		t.Fatalf("newProducerConfig: %v", err)
+	}
 	if conf.Net.SASL.Mechanism != sarama.SASLTypeSCRAMSHA512 {
 		t.Fatalf("expected SCRAM-SHA-512, got %q", conf.Net.SASL.Mechanism)
 	}
@@ -37,7 +43,10 @@ func TestNewProducerConfigSASL512(t *testing.T) {
 // SyncProducer has no fast flush path: with any non-zero Flush setting a
 // small batch waits for the timer, so all three must stay zero.
 func TestProducerConfigFlushesImmediately(t *testing.T) {
-	conf := newProducerConfig()
+	conf, err := newProducerConfig()
+	if err != nil {
+		t.Fatalf("newProducerConfig: %v", err)
+	}
 	if conf.Producer.Flush.Frequency != 0 {
 		t.Fatalf("Flush.Frequency must be 0, got %v", conf.Producer.Flush.Frequency)
 	}
@@ -46,5 +55,17 @@ func TestProducerConfigFlushesImmediately(t *testing.T) {
 	}
 	if conf.Producer.Flush.MaxMessages != 0 {
 		t.Fatalf("Flush.MaxMessages must be 0, got %d", conf.Producer.Flush.MaxMessages)
+	}
+}
+
+// sarama itself validates the whole configuration; this guards the
+// preconditions the hardening relies on (flush, acks, idempotence later).
+func TestProducerConfigValid(t *testing.T) {
+	conf, err := newProducerConfig()
+	if err != nil {
+		t.Fatalf("newProducerConfig: %v", err)
+	}
+	if err := conf.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
 	}
 }
