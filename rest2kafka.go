@@ -83,6 +83,9 @@ var (
 	tlsCert              = flag.String("tls-cert", "", "TLS certificate for the HTTP listener (enables HTTPS; requires -tls-key)")
 	tlsKey               = flag.String("tls-key", "", "TLS key for the HTTP listener (requires -tls-cert)")
 	bodyLimit            = flag.Int("bodylimit", defaultBodyLimit, "Max request body size in bytes")
+	maxMessages          = flag.Int("max-messages-per-request", 1000, "Max messages per request")
+	maxKeyBytes          = flag.Int("max-key-bytes", 4096, "Max key size in bytes")
+	allowedTopics        = flag.String("allowed-topics", "", "Comma-separated list of topics clients may publish to; empty means any valid topic")
 	listen               = flag.String("listen", ":8080", "HTTP listen address")
 	apiTokenFile         = flag.String("api-token-file", "", "Path to a file with the API token (alternative to REST2KAFKA_API_TOKEN)")
 	allowUnauthenticated = flag.Bool("allow-unauthenticated", false, "Serve /send without an API token; only for an isolated network")
@@ -98,7 +101,7 @@ func newProducerConfig() (*sarama.Config, error) {
 	conf.Producer.RequiredAcks = sarama.WaitForAll
 	conf.Producer.Return.Successes = true
 	conf.Producer.Partitioner = sarama.NewHashPartitioner
-	conf.Producer.MaxMessageBytes = 1 * 1024 * 1024
+	conf.Producer.MaxMessageBytes = maxMessageBytes
 	// Idempotent producer: retries never duplicate a record. Sarama requires
 	// Kafka >= 0.11, Retry.Max >= 1, RequiredAcks = WaitForAll and
 	// Net.MaxOpenRequests == 1 (default is 5).
@@ -173,23 +176,66 @@ func newSyncProducer() (sarama.SyncProducerContext, error) {
 	return sp, nil
 }
 
-// requestHandler serves POST /send against an injected producer.
+// requestHandler serves POST /send against an injected producer. Method and
+// content type are enforced by guardMethodAndContentType before this runs.
 func requestHandler(producer sarama.SyncProducerContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		req.Body = http.MaxBytesReader(w, req.Body, int64(*bodyLimit))
 
 		var decodedMessage RequestStructure
-		if err := json.NewDecoder(req.Body).Decode(&decodedMessage); err != nil {
-			code := http.StatusBadRequest
+		dec := json.NewDecoder(req.Body)
+		if err := dec.Decode(&decodedMessage); err != nil {
+			// Only the public message reaches the client; the raw decode
+			// error (Go type names, struct fields) goes to the log.
+			log.Printf("bad request: %v", err)
 			var maxErr *http.MaxBytesError
 			if errors.As(err, &maxErr) {
-				code = http.StatusRequestEntityTooLarge
+				// The audit wrapper breaks net/http's internal
+				// requestTooLarge() hook (unexported method, matched by
+				// package), so the server would reuse the connection with
+				// an unread body left. Ask for close explicitly: the server
+				// honours a handler-set Connection: close and skips draining
+				// the body before closing.
+				w.Header().Set("Connection", "close")
+				writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			} else {
+				writeError(w, http.StatusBadRequest, "invalid JSON body")
 			}
-			writeError(w, code, err)
 			return
 		}
+		// Strict JSON: nothing but whitespace may follow the object, and an
+		// empty batch is an integration error, not a success. Unknown fields
+		// stay ignored (the README promises that), so DisallowUnknownFields
+		// is deliberately not set.
+		if dec.More() {
+			writeError(w, http.StatusBadRequest, "unexpected data after JSON object")
+			return
+		}
+		if len(decodedMessage.Messages) == 0 {
+			writeError(w, http.StatusBadRequest, "messages must not be empty")
+			return
+		}
+		// Record the attempt for the audit log; nil when the handler runs
+		// outside withAudit (tests call it directly).
+		if e := auditFrom(req.Context()); e != nil {
+			e.Topic = decodedMessage.Topic
+			e.Messages = len(decodedMessage.Messages)
+		}
 		if err := validateTopic(decodedMessage.Topic); err != nil {
-			writeError(w, http.StatusBadRequest, err)
+			// Topic errors describe the client's own input; safe to echo.
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if len(topicAllowlist) > 0 {
+			if _, ok := topicAllowlist[decodedMessage.Topic]; !ok {
+				// The allowlist itself is never revealed in the response.
+				writeError(w, http.StatusForbidden, "topic not allowed")
+				return
+			}
+		}
+		if err := validateBatch(decodedMessage.Messages); err != nil {
+			// Batch-limit messages are public: index and limit only.
+			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 
@@ -197,18 +243,28 @@ func requestHandler(producer sarama.SyncProducerContext) http.HandlerFunc {
 		if err := sendWithDeadline(producer, msgs, *sendTimeout); err != nil {
 			if errors.Is(err, context.DeadlineExceeded) {
 				// The send deadline fired: delivery status is unknown, the
-				// batch may still be delivered after this response.
+				// batch may still be delivered after this response, so the
+				// audit entry keeps sent/failed at 0.
 				log.Printf("send timeout topic=%q messages=%d", decodedMessage.Topic, len(msgs))
 				writeJSON(w, http.StatusGatewayTimeout, batchResult{
 					Success: false,
-					Errors:  []string{errSendTimeout.Error()},
+					Errors:  []string{errSendTimeout},
 				})
 				return
 			}
 			res := newResult()
 			appendSendResult(res, msgs, err)
+			if e := auditFrom(req.Context()); e != nil {
+				e.Sent, e.Failed = res.Sent, res.Failed
+			}
+			// Full internal error stays server-side; the client got the
+			// aggregated public message.
+			auditLog.Warn("send_failed", "topic", decodedMessage.Topic, "total", len(msgs), "detail", err.Error())
 			writeJSON(w, http.StatusOK, res)
 			return
+		}
+		if e := auditFrom(req.Context()); e != nil {
+			e.Sent = len(msgs)
 		}
 		writeJSON(w, http.StatusOK, batchResult{
 			Sent:    len(msgs),
@@ -218,10 +274,13 @@ func requestHandler(producer sarama.SyncProducerContext) http.HandlerFunc {
 	}
 }
 
-func writeError(w http.ResponseWriter, code int, err error) {
+// writeError answers with a stable public message. Internal error details
+// (Go type names, broker IDs, ACL texts) belong to the server log, never to
+// the response (CWE-209).
+func writeError(w http.ResponseWriter, code int, public string) {
 	writeJSON(w, code, batchResult{
 		Success: false,
-		Errors:  []string{err.Error()},
+		Errors:  []string{public},
 	})
 }
 
@@ -240,13 +299,25 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	}
 }
 
-// serveIndex is a minimal root endpoint.
+// serveIndex is the root endpoint: a minimal status answer for health
+// checks. Other methods and foreign paths are rejected without echoing the
+// path back.
 func serveIndex(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
-		writeError(w, http.StatusNotFound, fmt.Errorf("path %q not found", r.URL.Path))
+		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, batchResult{Sent: 0, Failed: 0, Success: true})
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	writeJSON(w, http.StatusOK, statusResponse{Status: "ok"})
 }
 
 func main() {
@@ -275,6 +346,13 @@ func main() {
 	}
 	if err := validateBodyLimit(*bodyLimit); err != nil {
 		log.Fatalf("invalid flags: %v", err)
+	}
+	if err := validateBatchLimits(*maxMessages, *maxKeyBytes); err != nil {
+		log.Fatalf("invalid flags: %v", err)
+	}
+	topicAllowlist, err = parseTopicAllowlist(*allowedTopics)
+	if err != nil {
+		log.Fatalf("invalid allowed-topics: %v", err)
 	}
 	if err := validateLimits(*sendTimeout, *maxInflight); err != nil {
 		log.Fatalf("invalid flags: %v", err)
@@ -308,11 +386,17 @@ func main() {
 	if token != "" {
 		send = requireToken(send, token)
 	}
+	// Guard outside authentication: a wrong method/type is rejected with
+	// 405/415 even without a token.
+	send = guardMethodAndContentType(send)
 	// Shed load before reading bodies and authenticating.
 	router.Handle("/send", limitInflight(send, make(chan struct{}, *maxInflight)))
 	router.HandleFunc("/", serveIndex)
 
-	server := newHTTPServer(*listen, router, *sendTimeout)
+	// Defensive headers on the outside, audit inside: every response,
+	// including 401, 403, 404, 405, 415 and 503 rejections, is audited.
+	tlsOn := *tlsCert != ""
+	server := newHTTPServer(*listen, withSecurityHeaders(tlsOn, withAudit(router)), *sendTimeout)
 	if *tlsCert != "" {
 		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}

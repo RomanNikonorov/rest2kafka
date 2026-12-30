@@ -234,6 +234,10 @@ The application accepts the following command-line flags:
 - `-send-timeout`: max time to wait for Kafka acks before responding `504` (default: 30s); must be positive
 - `-max-inflight`: max concurrent `/send` requests; excess requests get `503` with `Retry-After: 1` (default: 64); must be positive
 - `-bodylimit`: Maximum request body size in bytes; must be greater than 0 (default: 4 MiB). Note: the request body is read under a fixed 30s server read deadline, so very large bodies on slow links can be cut off mid-upload
+- `-max-messages-per-request`: max number of messages in one request (default: 1000); must be positive. Excess requests get `400` before any contact with Kafka
+- `-max-key-bytes`: max message key size in bytes (default: 4096); must be positive. Excess requests get `400`
+- `-allowed-topics`: comma-separated list of topics clients may publish to (e.g. `-allowed-topics=orders,events`); requests to any other topic get `403` without revealing the list. Empty means any valid topic. Every entry must itself be a valid topic name, otherwise the service refuses to start
+- A single message (the `message` field) is limited to 1 MiB — the same limit as the Kafka producer setting; excess requests get `400`
 - `-version`: Print the version and exit
 
 ## Usage
@@ -275,6 +279,8 @@ curl -X POST http://localhost:8080/send \
   }'
 ```
 
+The root endpoint `GET /` answers `{"status":"ok"}` for health checks; other methods on `/` get `405`, foreign paths get `404`.
+
 ## Publish a batch
 
 ```sh
@@ -284,12 +290,19 @@ curl http://localhost:8080/send \
   -d '{"topic":"orders","messages":[{"key":"order-42","message":{"status":"paid"}}]}'
 ```
 
-Responses are JSON: `{"sent": N, "failed": M, "errors": [...], "success": bool}`.
+Responses are JSON: `{"sent": N, "failed": M, "errors": [...], "success": bool}`. Entries in `errors` are stable public messages (e.g. `invalid JSON body`, `send failed: 1 of 2 messages rejected (not authorized: 1)`); internal details — broker IDs, ACL texts, Go type names — are only written to the server log.
 
 - `200` — the batch was processed; check `success`/`sent`/`failed` in the body for partial failures.
-- `400` — malformed JSON or an invalid topic.
+- `400` — malformed JSON, data after the JSON object, an empty `messages` batch, or an invalid topic.
 - `401` — missing or wrong `Authorization: Bearer` token on `/send`.
+- `403` — topic outside the `-allowed-topics` allowlist.
 - `404` — any other path.
+- `405` — method other than `POST` on `/send` (response carries `Allow: POST`), or other than `GET`/`HEAD` on `/` (response carries `Allow: GET, HEAD`).
 - `413` — request body larger than `-bodylimit`.
+- `415` — `Content-Type` other than `application/json` on `/send` (a `charset` parameter is allowed).
 - `503` — more than `-max-inflight` concurrent requests; retry after the `Retry-After` interval.
 - `504` — Kafka did not ack within `-send-timeout`; **delivery status is unknown** — the batch may still be delivered after the response (at-least-once).
+
+## Logging
+
+Every request produces one `http_request` JSON line in stderr: method, path, status, response size in bytes, duration in milliseconds, remote IP, topic, message count and sent/failed counts — rejected requests (401, 403, 404, 405, 415, 503) included. A failed delivery additionally produces one `send_failed` line carrying the full internal error (server-side only). Responses with status 500 or above are logged at `WARN` level. Request bodies, message keys, the `Authorization` header and query strings are never logged.
