@@ -19,12 +19,17 @@ import (
 
 const defaultBodyLimit = 4 * 1024 * 1024 // 4 MiB
 
+// version is set at build time via -ldflags "-X main.version=<version>"
+// (Dockerfile ARG VERSION, default "dev" for local builds).
+var version = "dev"
+
 var (
-	userName   = flag.String("username", "", "The SASL username")
-	passwd     = flag.String("passwd", "", "The SASL password")
-	brokers    = flag.String("brokers", "localhost:9092", "The Kafka brokers to connect to, as a comma separated list")
-	encription = flag.String("encription", "256", "Encription mode 256 or 512")
-	bodyLimit  = flag.Int("bodylimit", defaultBodyLimit, "Max request body size in bytes")
+	userName    = flag.String("username", "", "The SASL username")
+	passwd      = flag.String("passwd", "", "The SASL password")
+	brokers     = flag.String("brokers", "localhost:9092", "The Kafka brokers to connect to, as a comma separated list")
+	encription  = flag.String("encription", "256", "Encription mode 256 or 512")
+	bodyLimit   = flag.Int("bodylimit", defaultBodyLimit, "Max request body size in bytes")
+	showVersion = flag.Bool("version", false, "Print version and exit")
 )
 
 // newProducerConfig builds the shared sarama configuration for the producer.
@@ -133,6 +138,10 @@ func serveIndex(w http.ResponseWriter, r *http.Request) {
 
 func main() {
 	flag.Parse()
+	if *showVersion {
+		fmt.Println("rest2kafka", version)
+		os.Exit(0)
+	}
 	if *encription != "256" && *encription != "512" {
 		log.Fatalf("invalid encription %q, want 256 or 512", *encription)
 	}

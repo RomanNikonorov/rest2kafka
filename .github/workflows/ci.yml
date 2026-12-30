@@ -1,0 +1,29 @@
+name: ci
+
+on:
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3df4ab11eba7bda6032a0b82a6bb43b11571feac # v7.0.1
+
+      - name: Lint workflows
+        run: |
+          docker run --rm --entrypoint sh -v "$PWD:/repo" -w /repo \
+            docker.io/rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 \
+            -c 'actionlint .github/workflows/*.yml'
+
+      # go vet / go test run inside the builder stage; the build itself is
+      # the check, nothing is pushed.
+      - name: Build image (no push)
+        run: docker build -t rest2kafka:ci .

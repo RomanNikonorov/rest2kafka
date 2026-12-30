@@ -8,8 +8,9 @@ ENV CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
 COPY . .
+ARG VERSION=dev
 RUN go vet ./... && go test ./... \
-    && go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/rest2kafka .
+    && go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version=${VERSION}" -o /out/rest2kafka .
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 # ca-certificates: Mozilla bundle + Russian Trusted (Mint Tsifry) root/sub CAs.
