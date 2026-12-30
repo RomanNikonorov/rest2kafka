@@ -12,14 +12,22 @@ func TestValidateTopic(t *testing.T) {
 		err   bool
 	}{
 		{"empty", "", true},
-		{"too long", strings.Repeat("a", 256), true},
+		{"too long", strings.Repeat("a", 250), true},
 		{"whitespace", "my topic", true},
 		{"control char", "my\ttopic", true},
+		{"newline", "t\n", true},
+		{"dollar in middle", "my$topic", true},
+		{"dollar at end", "orders$", true},
+		{"single dot", ".", true},
+		{"double dot", "..", true},
+		{"double underscore prefix", "__foo", true},
+		{"internal topic", "__transaction_state", true},
+		{"reserved", "__consumer_offsets", true},
 		{"underscore", "my_topic", false},
 		{"dash", "my-topic", false},
 		{"dot", "my.topic", false},
 		{"numeric", "12345", false},
-		{"reserved", "__consumer_offsets", true},
+		{"leading single underscore", "_leading_ok", false},
 		{"complex ok", "orders-2026.01", false},
 	}
 	for _, c := range cases {
@@ -36,18 +44,18 @@ func TestValidateTopic(t *testing.T) {
 }
 
 func TestValidateTopicBoundaryLength(t *testing.T) {
-	good := make([]byte, 255)
+	good := make([]byte, 249)
 	for i := range good {
 		good[i] = 'a'
 	}
 	if err := validateTopic(string(good)); err != nil {
-		t.Errorf("255-char valid topic rejected: %v", err)
+		t.Errorf("249-char valid topic rejected: %v", err)
 	}
-	tooLong := make([]byte, 256)
+	tooLong := make([]byte, 250)
 	for i := range tooLong {
 		tooLong[i] = 'a'
 	}
 	if err := validateTopic(string(tooLong)); err == nil {
-		t.Errorf("256-char topic should be rejected")
+		t.Errorf("250-char topic should be rejected")
 	}
 }
