@@ -194,8 +194,10 @@ services:
 
 Every push to `master` builds the image and publishes it to Docker Hub as
 `docker.io/romannikonorov/rest2kafka`, with the version's third digit
-incremented on each build (`1.0.4`, `1.0.5`, …). Images are built for
-`linux/amd64` and `linux/arm64` and carry a provenance attestation.
+incremented on each build (`1.0.4`, `1.0.5`, …). Documentation-only
+changes (`**.md`) are skipped and do not increment the version. Images
+are built for `linux/amd64` and `linux/arm64` and carry a provenance
+attestation.
 Each release is tagged with the full version plus the `1.0`, `1` and
 `latest` aliases:
 

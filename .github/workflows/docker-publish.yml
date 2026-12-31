@@ -3,6 +3,8 @@ name: docker-publish
 on:
   push:
     branches: [master]
+    paths-ignore:
+      - '**.md'
 
 permissions:
   contents: write # push the git tag after a successful image push
