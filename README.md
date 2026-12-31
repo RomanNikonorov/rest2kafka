@@ -7,7 +7,8 @@
 With Go 1.27 or newer and a reachable Kafka broker, run:
 
 ```sh
-REST2KAFKA_API_TOKEN=your_api_token go run . -brokers localhost:9092
+export REST2KAFKA_API_TOKEN=$(openssl rand -hex 24)
+go run . -brokers localhost:9092
 ```
 
 The HTTP server listens on port 8080. `/send` requires an API token — the service refuses to start without one unless `-allow-unauthenticated` is passed; see [Authentication](#authentication). `-brokers` accepts a comma-separated list and defaults to `localhost:9092`. For Kafka SASL/SCRAM authentication, supply both a username and a password: the username via `-username` (or `REST2KAFKA_SASL_USERNAME`), the password via `REST2KAFKA_SASL_PASSWORD` or `-passwd-file` (the `-passwd` flag still works but is deprecated — it is visible in the process list). The flag `-scram-sha` selects the SCRAM hash: `256` (default) or `512`. `-bodylimit` sets the maximum request body size in bytes (default 4 MiB). See [TLS](#tls) for encrypting the HTTP and Kafka channels.
@@ -24,7 +25,7 @@ Both the HTTP listener and the Kafka connection can be encrypted with TLS (minim
 ./rest2kafka -brokers=kafka:9092 -tls-cert=/certs/server.pem -tls-key=/certs/server.key
 ```
 
-**Kafka.** Pass `-kafka-tls` to connect to the brokers over TLS. Certificate verification is mandatory — `InsecureSkipVerify` is never allowed. The system trust store is used by default; supply a private CA with `-kafka-ca-file`:
+**Kafka.** Pass `-kafka-tls` to connect to the brokers over TLS. Certificate verification is mandatory — `InsecureSkipVerify` is never allowed. The system trust store is used by default; supply a private CA with `-kafka-ca-file`. The published image bundles `ca-certificates` (Mozilla bundle plus the Russian Trusted root/sub CAs), so broker certificates issued by Russian CAs verify without `-kafka-ca-file`:
 
 ```bash
 ./rest2kafka -brokers=kafka.internal:9093 -kafka-tls -kafka-ca-file=/certs/kafka-ca.pem
@@ -32,7 +33,7 @@ Both the HTTP listener and the Kafka connection can be encrypted with TLS (minim
 
 Without TLS, SCRAM only protects the password from passive eavesdropping: an active man-in-the-middle with a forged broker can record the SCRAM dialog and crack the password offline, and all message bodies travel in cleartext. Use TLS whenever the network is not fully trusted.
 
-The SCRAM hash is selected with `-scram-sha` (`256` or `512`). The old flag `-encription` still works as a deprecated alias and logs a warning at startup; combining it with an explicit `-scram-sha` is rejected.
+The SCRAM hash is selected with `-scram-sha` (`256` or `512`). The old flag `-encription` still works as a deprecated alias and logs a warning at startup; combining it with an explicit `-scram-sha` is rejected when the two values differ.
 
 ## Authentication
 
@@ -70,15 +71,17 @@ Run the application:
 
 ```bash
 # Basic usage (API token required; see Authentication)
-REST2KAFKA_API_TOKEN=your_api_token ./rest2kafka -brokers=localhost:9092
+export REST2KAFKA_API_TOKEN=$(openssl rand -hex 24)
+./rest2kafka -brokers=localhost:9092
 
 # With SASL authentication (password from the environment)
-REST2KAFKA_SASL_PASSWORD=your_password REST2KAFKA_API_TOKEN=your_api_token \
-  ./rest2kafka -brokers=localhost:9092 -username=your_username -scram-sha=256
+export REST2KAFKA_SASL_PASSWORD
+read -rsp "SASL password: " REST2KAFKA_SASL_PASSWORD  # the value never appears in `ps`
+./rest2kafka -brokers=localhost:9092 -username=your_username -scram-sha=256
 
-# With SASL authentication (password from a file, e.g. a Docker/K8s secret)
-REST2KAFKA_API_TOKEN=your_api_token \
-  ./rest2kafka -brokers=localhost:9092 -username=your_username -passwd-file=/run/secrets/sasl_password -scram-sha=256
+# With SASL authentication (password from a file, e.g. a Docker/K8s secret;
+# the API token is taken from REST2KAFKA_API_TOKEN exported above)
+./rest2kafka -brokers=localhost:9092 -username=your_username -passwd-file=/run/secrets/sasl_password -scram-sha=256
 ```
 
 ### Option 2: Using Docker
@@ -89,30 +92,30 @@ Build the Docker image:
 docker build -t rest2kafka .
 ```
 
-Run the container:
+Run the container (secrets come from the calling shell's environment —
+`-e VAR` without a value forwards whatever is set there; the container runs
+as an unprivileged user, UID 10001, so it cannot bind ports below 1024 —
+always publish with `-p 8080:8080` or similar):
 
 ```bash
 # Basic usage (API token required; see Authentication)
-docker run -d -p 8080:8080 \
-  -e REST2KAFKA_API_TOKEN=your_api_token \
+export REST2KAFKA_API_TOKEN=$(openssl rand -hex 24)
+docker run -d -p 8080:8080 -e REST2KAFKA_API_TOKEN \
   rest2kafka -brokers=kafka-broker:9092
 
-# With SASL authentication (SHA-256); password via environment variable
+# With SASL authentication; use -scram-sha=512 to select SHA-512 instead
+export REST2KAFKA_SASL_PASSWORD
+read -rsp "SASL password: " REST2KAFKA_SASL_PASSWORD
 docker run -d -p 8080:8080 \
-  -e REST2KAFKA_API_TOKEN=your_api_token \
-  -e REST2KAFKA_SASL_PASSWORD=your_password \
+  -e REST2KAFKA_API_TOKEN -e REST2KAFKA_SASL_PASSWORD \
   rest2kafka -brokers=kafka-broker:9092 -username=your_username -scram-sha=256
-
-# With SASL authentication (SHA-512)
-docker run -d -p 8080:8080 \
-  -e REST2KAFKA_API_TOKEN=your_api_token \
-  -e REST2KAFKA_SASL_PASSWORD=your_password \
-  rest2kafka -brokers=kafka-broker:9092 -username=your_username -scram-sha=512
 ```
 
 ### Option 3: Using Docker Compose
 
-Create a `docker-compose.yml` file:
+Create a `docker-compose.yml` file and a `.env` file next to it holding
+`REST2KAFKA_API_TOKEN=…` (and `REST2KAFKA_SASL_PASSWORD=…` if you use SASL —
+see below). Never commit `.env`:
 
 ```yaml
 version: '3.8'
@@ -123,12 +126,15 @@ services:
     ports:
       - "8080:8080"
     command: ["-brokers=kafka:9092"]
-    environment:
-      REST2KAFKA_API_TOKEN: your_api_token
+    env_file: .env
     depends_on:
       - kafka
     networks:
       - kafka-network
+    # If this service sits behind a reverse proxy that terminates TLS,
+    # bind inside the container instead of publishing: -listen=127.0.0.1:8080
+    # and let the proxy forward to it (network_mode: "service:..." or host
+    # networking), so port 8080 is never exposed on the host.
 
   zookeeper:
     image: confluentinc/cp-zookeeper:latest
@@ -142,8 +148,8 @@ services:
     image: confluentinc/cp-kafka:latest
     depends_on:
       - zookeeper
-    ports:
-      - "9092:9092"
+    # No ports: rest2kafka reaches the broker inside the compose network.
+    # Add "127.0.0.1:9092:9092" only if you need host access for debugging.
     environment:
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
@@ -163,7 +169,9 @@ Run with Docker Compose:
 docker-compose up -d
 ```
 
-For SASL authentication with Docker Compose, pass the username in the command and the password via the environment:
+For SASL authentication with Docker Compose, pass the username in the command;
+the password and the API token go through `.env` (`REST2KAFKA_SASL_PASSWORD`,
+`REST2KAFKA_API_TOKEN`):
 
 ```yaml
 services:
@@ -175,9 +183,7 @@ services:
       - "-brokers=kafka:9092"
       - "-username=your_username"
       - "-scram-sha=256"
-    environment:
-      REST2KAFKA_API_TOKEN: your_api_token
-      REST2KAFKA_SASL_PASSWORD: your_password
+    env_file: .env
     depends_on:
       - kafka
     networks:
@@ -237,7 +243,6 @@ The application accepts the following command-line flags:
 - `-max-messages-per-request`: max number of messages in one request (default: 1000); must be positive. Excess requests get `400` before any contact with Kafka
 - `-max-key-bytes`: max message key size in bytes (default: 4096); must be positive. Excess requests get `400`
 - `-allowed-topics`: comma-separated list of topics clients may publish to (e.g. `-allowed-topics=orders,events`); requests to any other topic get `403` without revealing the list. Empty means any valid topic. Every entry must itself be a valid topic name, otherwise the service refuses to start
-- A single message (the `message` field) is limited to 1 MiB — the same limit as the Kafka producer setting; excess requests get `400`
 - `-version`: Print the version and exit
 
 ## Usage
@@ -247,7 +252,7 @@ Send messages to Kafka through the REST API:
 ```bash
 # Send a single message (token via REST2KAFKA_API_TOKEN, see Authentication)
 curl -X POST http://localhost:8080/send \
-  -H "Authorization: Bearer $TOKEN" \
+  -H "Authorization: Bearer $REST2KAFKA_API_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "topic": "my-topic",
@@ -262,7 +267,7 @@ curl -X POST http://localhost:8080/send \
 
 # Send multiple messages
 curl -X POST http://localhost:8080/send \
-  -H "Authorization: Bearer $TOKEN" \
+  -H "Authorization: Bearer $REST2KAFKA_API_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "topic": "my-topic",
@@ -285,7 +290,7 @@ The root endpoint `GET /` answers `{"status":"ok"}` for health checks; other met
 
 ```sh
 curl http://localhost:8080/send \
-  -H "Authorization: Bearer $TOKEN" \
+  -H "Authorization: Bearer $REST2KAFKA_API_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"topic":"orders","messages":[{"key":"order-42","message":{"status":"paid"}}]}'
 ```
@@ -293,7 +298,7 @@ curl http://localhost:8080/send \
 Responses are JSON: `{"sent": N, "failed": M, "errors": [...], "success": bool}`. Entries in `errors` are stable public messages (e.g. `invalid JSON body`, `send failed: 1 of 2 messages rejected (not authorized: 1)`); internal details — broker IDs, ACL texts, Go type names — are only written to the server log.
 
 - `200` — the batch was processed; check `success`/`sent`/`failed` in the body for partial failures.
-- `400` — malformed JSON, data after the JSON object, an empty `messages` batch, or an invalid topic.
+- `400` — malformed JSON, data after the JSON object, an empty `messages` batch, an invalid topic, or a batch limit exceeded: more than `-max-messages-per-request` messages, a `key` longer than `-max-key-bytes`, or a single `message` larger than 1 MiB (the Kafka producer limit).
 - `401` — missing or wrong `Authorization: Bearer` token on `/send`.
 - `403` — topic outside the `-allowed-topics` allowlist.
 - `404` — any other path.
@@ -305,4 +310,27 @@ Responses are JSON: `{"sent": N, "failed": M, "errors": [...], "success": bool}`
 
 ## Logging
 
-Every request produces one `http_request` JSON line in stderr: method, path, status, response size in bytes, duration in milliseconds, remote IP, topic, message count and sent/failed counts — rejected requests (401, 403, 404, 405, 415, 503) included. A failed delivery additionally produces one `send_failed` line carrying the full internal error (server-side only). Responses with status 500 or above are logged at `WARN` level. Request bodies, message keys, the `Authorization` header and query strings are never logged.
+Every request produces one `http_request` JSON line in stderr: method, path, status, response size in bytes, duration in milliseconds, remote IP, topic, message count and sent/failed counts — rejected requests (401, 403, 404, 405, 415, 503) included. A failed delivery additionally produces one `send_failed` line carrying the full internal error (server-side only); the `504` timeout path instead writes a plain `send timeout` line. Responses with status 500 or above are logged at `WARN` level. Request bodies, message keys, the `Authorization` header and query strings are never logged.
+
+## Changes from previous versions
+
+Behavior changes introduced by the security-hardening waves:
+
+- `/send` accepts only `POST` with `Content-Type: application/json` (anything else: `405` / `415`).
+- JSON parsing is strict: trailing data after the JSON value and an empty `messages` batch are rejected with `400`.
+- Topic validation now matches Kafka's actual rules: up to 249 characters, `[a-zA-Z0-9._-]` only; `.`, `..` are rejected, and additionally every `__`-prefixed name is rejected (stricter than Kafka, which reserves only `__consumer_offsets` and `__transaction_state`).
+- The service refuses to start without an API token (unless `-allow-unauthenticated` is passed), with `-bodylimit ≤ 0`, or with an incomplete SASL credential pair (username without password or vice versa).
+- Messages are flushed immediately: no more up-to-15-second batching delay on every request.
+- The producer is idempotent (requires Kafka 0.11+): retries never duplicate a record.
+- Clients receive stable public error messages; internal details (broker IDs, ACL texts, Go type names) go only to the server log.
+- Every request is recorded as one structured `http_request` JSON line in stderr (see Logging); secrets and bodies are never logged.
+
+## Threat model
+
+What the API token does and does not protect:
+
+- **Protects:** `/send` is reachable only by clients presenting the API token; without a token the service refuses to start unless `-allow-unauthenticated` is passed explicitly.
+- **Does not protect:** message content. The gateway is a pass-through: it validates the envelope, limits and topic rules, but forwards `message`/`key` to Kafka as-is. It cannot vouch for the payload, and there is no per-client authorization — every token holder has the same rights (optionally narrowed by `-allowed-topics`).
+- **Transport:** without TLS, bodies travel in cleartext and SCRAM protects only the SASL password against passive eavesdropping.
+
+Production recommendations: enable TLS for both HTTP (`-tls-cert`/`-tls-key`) and Kafka (`-kafka-tls`); keep `-allow-unauthenticated` for isolated networks only; rotate the token via `REST2KAFKA_API_TOKEN` or `-api-token-file`.
